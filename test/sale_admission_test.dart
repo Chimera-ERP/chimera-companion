@@ -62,6 +62,30 @@ void main() {
     verifySignature: (_, _) => signed,
   );
 
+  test('card authorization covers only its part while both tenders are signed', () {
+    final mixed = {
+      ...facts, 'settlementVersion': 2, 'documentMode': 'fiscal',
+      'payments': [
+        {'method': 'card', 'amountMinor': 321},
+        {'method': 'cash', 'amountMinor': 179},
+      ],
+    };
+    expect(receiptCardAmount(saleFacts(mixed)), 321);
+    for (final bad in [
+      {...mixed, 'paymentMethod': 'cash'},
+      {...mixed, 'documentMode': 'nonfiscal'},
+      {...mixed, 'totalMinor': 499},
+      {...mixed, 'payments': [{'method':'card','amountMinor':500},{'method':'cash','amountMinor':0}]},
+      {...mixed, 'payments': [{'method':'cash','amountMinor':179},{'method':'card','amountMinor':321}]},
+      {...mixed, 'payments': [{'method':'card','amountMinor':300},{'method':'cash','amountMinor':179},{'method':'loyalty','amountMinor':21}]},
+    ]) {
+      expect(() => saleFacts(bad), throwsFormatException);
+    }
+    expect(saleFactsHash(mixed), isNot(saleFactsHash({...mixed, 'payments': [
+      {'method':'card','amountMinor':320},{'method':'cash','amountMinor':180},
+    ]})));
+  });
+
   test('payment peer accepts only signed matching ECR admission', () {
     expect(verify(result())['saleId'], 'sale-1');
     expect(() => verify(result(), signed: false), throwsFormatException);

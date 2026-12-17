@@ -166,7 +166,8 @@ internal class FiscalSerialBridge(private val context: Context, messenger: Binar
     }
 
     private fun fail(reply: MethodChannel.Result, e: Exception) {
-        if (e is SecurityException) reply.error("FISCAL_PERMISSION", "Acordă permisiunea pentru dispozitiv în configurare.", null)
+        if (e is java.net.SocketTimeoutException) reply.error("FISCAL_TIMEOUT", "Timpul de comunicare cu casa a expirat.", null)
+        else if (e is SecurityException) reply.error("FISCAL_PERMISSION", "Acordă permisiunea pentru dispozitiv în configurare.", null)
         else reply.error("FISCAL_TRANSPORT", e.localizedMessage ?: "Conexiunea la casa de marcat a eșuat.", null)
     }
 

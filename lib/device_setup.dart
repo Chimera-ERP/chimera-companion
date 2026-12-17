@@ -21,6 +21,8 @@ import 'hardware/tremol_adapter.dart';
 import 'hardware/fiscal_device.dart';
 import 'pairing.dart';
 import 'enrollment_service.dart';
+import 'enrollment.dart';
+import 'local_bridge.dart';
 import 'setup_header.dart';
 import 'hardware/viva_connection.dart';
 import 'tls_setup.dart';
@@ -42,16 +44,18 @@ class DeviceSetupPage extends StatefulWidget {
     this.initialStep = 0,
     this.editRegister = false,
     this.beforeEnrollment = false,
+    this.bridge,
     this.scales,
     this.console,
     this.enrollmentService = const SecureEnrollmentService(),
-  }) : assert(initialStep >= 0 && initialStep <= 4),
+  }) : assert(initialStep >= 0 && initialStep <= 5),
        assert(!editRegister || initialStep == 2),
        assert(!beforeEnrollment || editRegister);
   final VoidCallback? onCompleted;
   final int initialStep;
   final bool editRegister;
   final bool beforeEnrollment;
+  final LocalBridge? bridge;
   final ScaleService? scales;
   final ConsoleService? console;
   final EnrollmentService enrollmentService;
@@ -99,8 +103,16 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
   SetupAudience _audience = SetupAudience.front;
   bool _printerConfigured = false;
   Set<int> _custom = {2, 3, 6};
-  late final ScaleService _scales = widget.scales ?? ScaleService();
+  bool _signageOnly = false;
+  SetupAudience? _savedPosAudience;
+  ScaleService? _usedScales;
+  ScaleService get _scales =>
+      _usedScales ??= (widget.scales ?? widget.bridge?.scales ?? ScaleService())
+        ..addListener(_scaleChanged);
   List<int> get _steps {
+    if (_signageOnly && (widget.initialStep == 0 || widget.initialStep == 5)) {
+      return [0, 5];
+    }
     final steps = setupSteps(
       _profile,
       _custom,
@@ -121,7 +133,10 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
   Map<String, dynamic> _savedHardware = {};
   final _scroll = ScrollController();
   final _statusKey = GlobalKey();
-  late final ConsoleService _console = widget.console ?? ConsoleService();
+  ConsoleService? _usedConsole;
+  ConsoleService get _console => _usedConsole ??=
+      (widget.console ?? widget.bridge?.console ?? ConsoleService())
+        ..addListener(_scaleChanged);
   final _stepAction = ValueNotifier<SetupAction?>(null);
   String? _feedback;
   VoidCallback? _dialogRefresh;
@@ -132,8 +147,6 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
   void initState() {
     super.initState();
     _step = widget.initialStep;
-    _scales.addListener(_scaleChanged);
-    _console.addListener(_scaleChanged);
     _load();
   }
 
@@ -148,10 +161,10 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
     }
     _stepAction.dispose();
     _scroll.dispose();
-    _console.removeListener(_scaleChanged);
-    if (widget.console == null) _console.close();
-    _scales.removeListener(_scaleChanged);
-    if (widget.scales == null) _scales.close();
+    _usedConsole?.removeListener(_scaleChanged);
+    if (widget.console == null && widget.bridge == null) _usedConsole?.close();
+    _usedScales?.removeListener(_scaleChanged);
+    if (widget.scales == null && widget.bridge == null) _usedScales?.close();
     super.dispose();
   }
 
@@ -163,6 +176,8 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
         _defaults();
         return;
       }
+      _signageOnly =
+          await _storage.read(key: companionRuntimeModeKey) == 'signageOnly';
       final savedProfile = await _storage.read(key: 'setup_profile_v1');
       _printerConfigured =
           await _storage.read(key: 'production_printer_v1') != null;
@@ -183,6 +198,9 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
                   .where(equipmentFor(_audience).contains)
                   .toSet()
             : defaultEquipment(_profile);
+      }
+      if (_signageOnly && savedProfile != null && widget.initialStep == 5) {
+        _savedPosAudience = _audience;
       }
       if (widget.initialStep == 0) {
         final savedStep = int.tryParse(
@@ -831,14 +849,39 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
     }
   });
 
-  Future<void> _complete() => _run(() async {
+  Future<void> _validatePosTls() async {
     final directory = await getApplicationSupportDirectory();
     await LocalTls.load(Directory('${directory.path}/local-tls'));
+  }
+
+  Future<void> _complete({bool resumeSavedPos = false}) => _run(() async {
+    if (_signageOnly) {
+      if (!hasSavedEnrollment(await _storage.read(key: 'erp_pairing_v1'))) {
+        throw const FormatException(
+          'Asociază dispozitivul cu locația din ERP.',
+        );
+      }
+    } else {
+      try {
+        await _validatePosTls();
+      } catch (_) {
+        if (!resumeSavedPos) rethrow;
+        _savedPosAudience = null;
+        await _next();
+        return;
+      }
+    }
+    await _storage.write(
+      key: companionRuntimeModeKey,
+      value: _signageOnly ? 'signageOnly' : 'standard',
+    );
     await _storage.write(key: 'setup_complete_v2', value: 'true');
     await _storage.delete(key: 'setup_step_v3');
     if (!mounted) return;
     debugLog(
-      'Configurare salvată: ERP → HTTPS → ECR → Viva. Accesul real din POS trebuie verificat în browser.',
+      _signageOnly
+          ? 'Modul pentru afișaj digital a fost salvat.'
+          : 'Configurare salvată: ERP → HTTPS → ECR → Viva. Accesul real din POS trebuie verificat în browser.',
     );
     if (widget.onCompleted != null) {
       widget.onCompleted!();
@@ -1111,6 +1154,14 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
       ),
       3 => SetupAction(_vivaEnabled ? 'Continuă' : 'Mai târziu', _next),
       4 => SetupAction('Finalizează', _complete),
+      5 when !_signageOnly && _savedPosAudience == _audience => SetupAction(
+        'Reia configurația salvată',
+        () => _complete(resumeSavedPos: true),
+      ),
+      5 when _signageOnly => SetupAction(
+        'Activează afișajul digital',
+        _complete,
+      ),
       _ => SetupAction(
         _step == 5 ||
                 _step == 8 ||
@@ -1185,7 +1236,9 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
                 ? null
                 : () => showFp21UsbDialog(context),
           ),
-        if (!widget.beforeEnrollment && _audience != SetupAudience.back)
+        if (!widget.beforeEnrollment &&
+            !_signageOnly &&
+            _audience != SetupAudience.back)
           IconButton(
             tooltip: 'Ecran client',
             onPressed: _busy || stepAction?.busy == true
@@ -1256,10 +1309,11 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
                             SetupAudience.back => Icons.soup_kitchen_outlined,
                             SetupAudience.custom => Icons.tune,
                           },
-                          selected: _audience == audience,
+                          selected: !_signageOnly && _audience == audience,
                           onTap: _busy
                               ? null
                               : () => setState(() {
+                                  _signageOnly = false;
                                   if (_audience == audience) return;
                                   _audience = audience;
                                   _profile = profilesFor(audience).first;
@@ -1268,6 +1322,19 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
                                   ).intersection(equipmentFor(audience));
                                 }),
                         ),
+                    if (_step == 5)
+                      SetupChoice(
+                        title: 'Doar afișaj digital',
+                        description:
+                            'Publică pe ecranele locației. Conexiunea POS și perifericele rămân oprite în această aplicație.',
+                        icon: Icons.live_tv_outlined,
+                        selected: _signageOnly,
+                        onTap: _busy
+                            ? null
+                            : () => setState(() => _signageOnly = true),
+                      ),
+                    if (_step == 5 && _feedback != null)
+                      Semantics(liveRegion: true, child: Text(_feedback!)),
                     if (_step == 8) ...[
                       const Text(
                         'APLICAȚIE',

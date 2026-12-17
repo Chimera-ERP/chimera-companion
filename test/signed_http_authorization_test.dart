@@ -10,6 +10,8 @@ import 'package:chimera_companion/local_bridge.dart';
 import 'package:chimera_companion/hardware/command_journal.dart';
 import 'package:chimera_companion/hardware/contracts.dart';
 import 'package:chimera_companion/hardware/fiscal_device.dart';
+import 'package:chimera_companion/hardware/tremol_settings.dart';
+import 'package:chimera_companion/hardware/tremol_report_diagnostics.dart';
 import 'package:chimera_companion/hardware/connection.dart';
 import 'package:chimera_companion/hardware/datecs_device_client.dart';
 import 'package:chimera_companion/security/device_identity.dart';
@@ -28,9 +30,39 @@ class BridgeFiscalFixture extends FiscalDevice {
     FiscalConnection? connection,
     DatecsProfile profile = DatecsProfile.auto,
   }) : super(connection ?? fixtures.connection(), profile: profile);
+  @override
+  Future<Map<String, Object?>> readReport(String operation, Map<String, dynamic> payload) async =>
+      throw TremolReportFailure.refused('A2');
+
+  bool nonRegistered = false;
   int prints = 0;
   bool offline = false;
   CommandOutcome outcome = CommandOutcome.succeeded;
+  int settingWrites = 0;
+  bool uncertainWrite = false;
+  @override
+  Future<Map<String, Object?>> readSettings(
+    String settingId,
+    Map<String, dynamic> selector,
+  ) async {
+    if (nonRegistered) {
+      if (settingId == 'ownerVat') return {'registered': false, 'number': '12345678'};
+      if (settingId == 'department' && selector['number'] == 1) return {'vatClass': 'C'};
+    }
+    return TremolSettings(connection.model).decode(
+      settingId, selector, ascii.encode('1;synthetic readback;w9X!'),
+    );
+  }
+
+  @override
+  Future<void> writeSettings(
+    String settingId,
+    Map<String, dynamic> selector,
+    Map<String, dynamic> values,
+  ) async {
+    settingWrites++;
+    if (uncertainWrite) throw const SocketException('Lost fixture response');
+  }
   @override
   Future<DeviceStatus> readStatus() async => DeviceStatus(
     ready: !offline,
@@ -44,11 +76,13 @@ class BridgeFiscalFixture extends FiscalDevice {
   @override
   Future<Map<String, double>> readVatRates() async {
     if (connection.model == FiscalModel.datecsDp25) return super.readVatRates();
+    if (nonRegistered) return {'A':0,'B':0,'C':0,'D':0,'E':0};
     return {'A': 21};
   }
 
   @override
   Future<HardwareResult> receipt(FiscalReceipt receipt) async {
+    if (nonRegistered) expect(receipt.lines.single.vatGroup, 'C');
     prints++;
     return HardwareResult(
       outcome,
@@ -113,18 +147,20 @@ class SigningFixture extends DeviceIdentity {
 
 void main() {
   NetworkTestBinding();
-  for (final receiptOutcome in [
-    CommandOutcome.succeeded,
-    CommandOutcome.unknown,
+  for (final (receiptOutcome, model) in [
+    (CommandOutcome.succeeded, FiscalModel.tremolM20),
+    (CommandOutcome.unknown, FiscalModel.tremolM20),
+    (CommandOutcome.succeeded, FiscalModel.tremolFp21),
   ]) {
     test(
-      'signed HTTPS external-card flow persists ${receiptOutcome.name} receipt after bridge restart',
+      'signed HTTPS external-card flow persists ${receiptOutcome.name} receipt after bridge restart on ${model.name}',
       () async {
         final tls = await TlsFixture.create();
         FlutterSecureStorage.setMockInitialValues({'local_hardware_v1': '{"host":"192.168.1.25"}'});
         final authority = SigningFixture(17),
             pos = SigningFixture(18),
             companion = SigningFixture(19);
+        var clockOffset = Duration.zero;
         final seconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final session = OfflineSession(
           file: File('${tls.directory.path}/bridge-trust'),
@@ -132,9 +168,16 @@ void main() {
           location: 'copou',
           companion: 'ecr',
           identity: companion,
+          now: () => DateTime.now().add(clockOffset),
         );
         await session.restore();
-        await session.updateTrust({
+        final trust = {
+          if (model == FiscalModel.tremolFp21)
+            'fidelity_receipt': {
+              'origin': 'https://fidelity.example.test',
+              'version': 4,
+              'nonfiscal': false,
+            },
           'signing_keys': [
             {...authority.jwk, 'kid': 'fixture-authority'},
           ],
@@ -150,11 +193,18 @@ void main() {
               'public_jwk': companion.jwk,
             },
           ],
-        });
+        };
+        await session.updateTrust(trust);
         final operations = [
           'saleAuthorize',
           'saleExternalPaymentConfirm',
           'fiscalReceipt',
+          'drawerCountStart',
+          'drawerCountEnd',
+          'registerAmounts',
+          'fiscalSettingsRead',
+          'fiscalSettingsWrite',
+          'fiscalSettingsCatalog',
         ];
         final base = {
           'iss': 'chimera-companion',
@@ -176,7 +226,7 @@ void main() {
           'sub': 'pos',
           'peer': {'jwk': companion.jwk},
         });
-        final operator = authority.token({
+        final operatorClaims = {
           ...base,
           'kind': 'operator',
           'sub': 'alice',
@@ -188,7 +238,8 @@ void main() {
               {'id': 'credential', 'counter': 0},
             ],
           },
-        });
+        };
+        final operator = authority.token(operatorClaims);
         final login = authority.token({
           ...base,
           'kind': 'operator_login',
@@ -197,7 +248,9 @@ void main() {
           'credential': 'credential',
           'exp': seconds + 120,
         });
-        final device = BridgeFiscalFixture()..outcome = receiptOutcome;
+        final device = BridgeFiscalFixture(connection: fixtures.connection(model: model))
+          ..nonRegistered = model == FiscalModel.tremolFp21
+          ..outcome = receiptOutcome;
         final journal = File('${tls.directory.path}/bridge-journal');
         LocalBridge createBridge() =>
             LocalBridge(
@@ -212,6 +265,17 @@ void main() {
           verify: (_) async => throw StateError('No legacy auth'),
           security: session,
           run: (operation, id, payload) => bridge.run(operation, id, payload),
+          runAuthorized: (operation, id, payload, expiry) async {
+            if (id == 'expired-before-dispatch') {
+              clockOffset = const Duration(seconds: 121);
+            }
+            return bridge.run(
+              operation,
+              id,
+              payload,
+              authorizationExpires: DateTime.fromMillisecondsSinceEpoch(expiry),
+            );
+          },
         );
         final client = HttpClient(context: tls.clientContext);
         final verifier = OfflineGrantVerifier(
@@ -247,7 +311,7 @@ void main() {
           Future<(int, Map<String, dynamic>)> command(
             String operation,
             String id,
-            Map<String, dynamic> payload,
+            Map<String, dynamic> payload, {String? grant}
           ) async {
             final challenge = await send('/v2/challenge', {'lease': lease});
             expect(challenge.$1, 200);
@@ -263,7 +327,7 @@ void main() {
             });
             return send('/v1/commands', {
               'lease': lease,
-              'operatorGrant': operator,
+              'operatorGrant': grant ?? operator,
               'operatorLoginProof': login,
               'message': message,
               'signature': pos.signature(message),
@@ -271,7 +335,140 @@ void main() {
             });
           }
 
+          final setting = {
+            'settingId': 'operator',
+            'selector': {'number': 1},
+          };
+          final mutation = {
+            ...setting,
+            'values': {'name': 'synthetic confidential name'},
+            'confirmed': true,
+          };
+          Future<dynamic> outcome(
+            String id, {
+            Map<String, dynamic>? data,
+          }) async {
+            final response = await command(
+              'fiscalSettingsWrite',
+              id,
+              data ?? mutation,
+            );
+            expect(response.$1, 200);
+            expect(
+              verifier.verifySignature(
+                companion.jwk,
+                response.$2['resultJson'],
+                response.$2['signature'],
+              ),
+              isTrue,
+            );
+            return jsonDecode(response.$2['resultJson'])['outcome'];
+          }
+          if (receiptOutcome == CommandOutcome.succeeded) {
+            await session.updateTrust({...trust, 'equipment': []});
+            expect(await outcome('unassigned'), 'rejected');
+            expect(device.settingWrites, 0);
+            await session.updateTrust(trust);
+            final catalog = await command(
+              'fiscalSettingsCatalog',
+              'catalog',
+              {},
+            );
+            expect(
+              jsonDecode(catalog.$2['resultJson'])['settingsCatalog'],
+              isNotEmpty,
+            );
+            final readSetting = await command(
+              'fiscalSettingsRead',
+              'read-setting',
+              setting,
+            );
+            expect(readSetting.$2['resultJson'], isNot(contains('w9X!')));
+            expect(jsonDecode(readSetting.$2['resultJson'])['settingValues'], {
+              'name': 'synthetic readback',
+            });
+            final limited = authority.token({
+              ...operatorClaims,
+              'operations': ['fiscalSettingsRead'],
+            });
+            expect(
+              (await command(
+                'fiscalSettingsWrite',
+                'limited',
+                mutation,
+                grant: limited,
+              )).$1,
+              403,
+            );
+            final stale = authority.token({
+              ...operatorClaims,
+              'iat': seconds - 121,
+            });
+            expect(
+              (await command(
+                'fiscalSettingsWrite',
+                'stale',
+                mutation,
+                grant: stale,
+              )).$1,
+              403,
+            );
+            expect(
+              (await command('fiscalSettingsWrite', 'unconfirmed', {
+                ...mutation,
+                'confirmed': false,
+              })).$1,
+              403,
+            );
+            expect(
+              (await command('fiscalSettingsWrite', 'spoof', {
+                ...mutation,
+                'posId': 'other',
+              })).$1,
+              403,
+            );
+            expect(device.settingWrites, 0);
+            expect(await outcome('saved-setting'), 'succeeded');
+            expect(await outcome('saved-setting'), 'succeeded');
+            expect(
+              (await command('fiscalSettingsWrite', 'saved-setting', {
+                ...mutation,
+                'values': {'name': 'different'},
+              })).$1,
+              409,
+            );
+            device.uncertainWrite = true;
+            expect(await outcome('uncertain-setting'), 'unknown');
+            device.uncertainWrite = false;
+            expect(device.settingWrites, 2);
+            final denied = await command('registerAmounts', 'report-refusal', {});
+            expect(denied.$1, 200);
+            expect(verifier.verifySignature(companion.jwk, denied.$2['resultJson'], denied.$2['signature']), isTrue);
+            final refusal = jsonDecode(denied.$2['resultJson']);
+            expect(refusal['reasonCode'], 'tremol_report_refused');
+            expect(refusal['message'], contains('A2'));
+            expect(refusal.containsKey('registerAmounts'), isFalse);
+            final shift = {'shiftId': 'shift_synthetic1'};
+            final lock = await command('drawerCountStart', 'count-start', shift);
+            expect(jsonDecode(lock.$2['resultJson'])['outcome'], 'succeeded');
+            expect(await outcome('during-count'), 'rejected');
+            expect(device.settingWrites, 2);
+            final read = await command('registerAmounts', 'read-blind-count', {});
+            expect(read.$1, 200);
+            expect(verifier.verifySignature(companion.jwk, read.$2['resultJson'], read.$2['signature']), isTrue);
+            final blocked = jsonDecode(read.$2['resultJson']);
+            expect(blocked['outcome'], 'rejected');
+            expect(blocked['reasonCode'], 'drawer_count_active');
+            expect(blocked.containsKey('registerAmounts'), isFalse);
+            final release = await command('drawerCountEnd', 'count-end', shift);
+            expect(jsonDecode(release.$2['resultJson'])['outcome'], 'succeeded');
+          }
           final facts = {
+            if (model == FiscalModel.tremolFp21) ...{
+              'claimToken': 'ABCD12345678',
+              'claimOrigin': 'https://fidelity.example.test',
+              'fidelityVersion': 4,
+            },
             'currency': 'RON',
             'paymentMethod': 'card',
             'totalMinor': 500,
@@ -281,7 +478,7 @@ void main() {
                 'quantity': '1',
                 'unitPriceMinor': 500,
                 'grossTotalMinor': 500,
-                'vatRate': 21,
+                'vatRate': model == FiscalModel.tremolFp21 ? 0 : 21,
               },
             ],
           };
@@ -304,6 +501,12 @@ void main() {
             authorized.$2['resultJson'],
           )['saleAdmission'];
           expect(admission['phase'], 'admitted');
+          if (model == FiscalModel.tremolFp21) {
+            expect(admission['claimOrigin'], facts['claimOrigin']);
+            expect(admission['claimToken'], facts['claimToken']);
+            expect(admission['fidelityVersion'], 4);
+          }
+          expect(await outcome('during-sale'), 'rejected');
           final receiptPayload = <String, dynamic>{
             ...facts,
             'saleId': 'sale',
@@ -352,6 +555,15 @@ void main() {
           await bridge.close();
           device.offline = true;
           bridge = createBridge();
+          if (receiptOutcome == CommandOutcome.succeeded) {
+            expect(await outcome('saved-setting'), 'succeeded');
+            expect(await outcome('uncertain-setting'), 'unknown');
+            expect(device.settingWrites, 2);
+            final records = await journal.readAsString();
+            expect(records, isNot(contains('synthetic confidential name')));
+            expect(records, isNot(contains('synthetic readback')));
+            expect(records, isNot(contains('w9X!')));
+          }
           final recovered = await command(
             'fiscalReceipt',
             'sale',
@@ -375,6 +587,17 @@ void main() {
             await CommandJournal(journal).hasUnresolvedDrawerEffects(device.id),
             receiptOutcome == CommandOutcome.unknown,
           );
+          if (receiptOutcome == CommandOutcome.succeeded) {
+            expect(
+              (await command(
+                'fiscalSettingsWrite',
+                'expired-before-dispatch',
+                mutation,
+              )).$1,
+              403,
+            );
+            expect(device.settingWrites, 2);
+          }
         } finally {
           client.close(force: true);
           await server.close();
@@ -416,6 +639,10 @@ void main() {
         'salePaymentStart',
         'saleExternalPaymentConfirm',
         'salePaymentReject',
+        'registerAmounts',
+        'fiscalMemorySummary',
+        'fiscalMemoryStatus',
+        'fiscalMemorySummaryPrint',
       ];
       final base = {
         'iss': 'chimera-companion',

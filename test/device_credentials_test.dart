@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:chimera_companion/device_credentials.dart';
@@ -64,6 +66,47 @@ void main() {
           throwsFormatException,
         );
       }
+    },
+  );
+  test(
+    'concurrent expired-token requests settle after signer failure and a later request can renew again',
+    () async {
+      const channel = MethodChannel('chimera/identity');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      var attempts = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'sign');
+        attempts++;
+        if (attempts == 1) {
+          entered.complete();
+          await release.future;
+        }
+        throw PlatformException(code: 'TEST_SIGNER_UNAVAILABLE');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      FlutterSecureStorage.setMockInitialValues({
+        'erp_pairing_v1': jsonEncode({
+          'device_id': 'test-renewal',
+          'location_id': 'location',
+          'erp_url': 'https://erp.example.test',
+          'token':
+              'header.${base64UrlEncode(utf8.encode(jsonEncode({'exp': 0})))}.sig',
+        }),
+      });
+      Future<void> failed() => expectLater(
+        currentDevicePairing().timeout(const Duration(seconds: 3)),
+        throwsA(isA<PlatformException>()),
+      );
+      final attemptsInFlight = [failed(), failed()];
+      await entered.future;
+      release.complete();
+      await Future.wait(attemptsInFlight);
+      expect(attempts, 1);
+      await failed();
+      expect(attempts, 2);
     },
   );
   test(

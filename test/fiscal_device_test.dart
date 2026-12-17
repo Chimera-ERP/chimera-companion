@@ -135,6 +135,12 @@ void main() {
         device.validateReceipt(draft);
         expect(
           () => device.validateReceipt(sale('X' * 31)),
+          device.connection.model == FiscalModel.tremolFp21
+              ? returnsNormally
+              : throwsArgumentError,
+        );
+        expect(
+          () => device.validateReceipt(sale('X' * 30 + '\nX')),
           throwsArgumentError,
         );
         expect(

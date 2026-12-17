@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:chimera_companion/erp_commands.dart';
 import 'package:chimera_companion/local_bridge.dart';
 import 'package:chimera_companion/hardware/command_journal.dart';
 import 'package:chimera_companion/hardware/fiscal_device.dart';
@@ -49,26 +50,108 @@ void main() {
   late Directory dir;
   late LocalBridge bridge;
   late FakeFiscalDevice device;
+  late List<String> pulls;
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({'local_hardware_v1': '{"host":"192.168.1.25"}'});
     dir = await Directory.systemTemp.createTemp('companion-bridge-test-');
     device = FakeFiscalDevice();
+    pulls = [];
     bridge = LocalBridge(
       journal: CommandJournal(File('${dir.path}/journal')),
       deviceFactory: (_) => device,
+      erpCommands: ErpCommands(
+        post: (path, body) async {
+          pulls.add(path);
+          return {'commands': []};
+        },
+        verify: (_, _) => throw StateError('Unexpected command'),
+        dispatch: (_, _) async => throw StateError('Unexpected dispatch'),
+        recover: (_, _) async => throw StateError('Unexpected recovery'),
+        sign: (_) async => throw StateError('Unexpected signature'),
+      ),
     );
   });
   tearDown(() async {
     await bridge.close();
     await dir.delete(recursive: true);
   });
+  test('local status and the next operation finish while an ERP heartbeat is pending', () async {
+    final started = Completer<void>();
+    final response = Completer<Map<String, dynamic>>();
+    final local = LocalBridge(
+      journal: CommandJournal(File('${dir.path}/local-journal')),
+      deviceFactory: (_) => device,
+      postHeartbeat: (_) {
+        if (!started.isCompleted) started.complete();
+        return response.future;
+      },
+    );
+    try {
+      final status = local.run('status', 'read', {});
+      await started.future.timeout(const Duration(seconds: 2));
+      final command = local.run('nonFiscal', 'sale-test', {
+        'lines': ['TEST'],
+      });
+      final results = await Future.wait([
+        status,
+        command,
+      ]).timeout(const Duration(seconds: 2));
+      expect(response.isCompleted, isFalse);
+      expect(results.first['ecrReady'], isTrue);
+      expect(results.last['outcome'], 'succeeded');
+      expect(device.prints, 1);
+    } finally {
+      response.complete({'location_id': null});
+      await local.close();
+    }
+  });
+  test('overlapping ERP polls wait for status and pull exactly once per cycle', () async {
+    for (var cycle = 1; cycle <= 3; cycle++) {
+      final read = Completer<DeviceStatus>();
+      device.pendingRead = read.future;
+      final refresh = bridge.refresh();
+      await Future<void>.delayed(Duration.zero);
+      final first = bridge.pollErpCommands();
+      final second = bridge.pollErpCommands();
+      await Future<void>.delayed(Duration.zero);
+      expect(pulls, hasLength(cycle - 1));
+      read.complete(const DeviceStatus(ready: true, description: 'Ready'));
+      await Future.wait([refresh, first, second]);
+      expect(pulls, List.filled(cycle, '/api/devices/companion/management/pull'));
+    }
+    expect(device.statusReads, 3);
+    expect(device.prints, 0);
+    expect(device.reports, 0);
+  });
+  test('an ERP poll waiting for status respects a newly opened configuration', () async {
+    final read = Completer<DeviceStatus>();
+    device.pendingRead = read.future;
+    final refresh = bridge.refresh();
+    await Future<void>.delayed(Duration.zero);
+    final poll = bridge.pollErpCommands();
+    bridge.configurationOpen = true;
+    read.complete(const DeviceStatus(ready: true, description: 'Ready'));
+    await Future.wait([refresh, poll]);
+    expect(pulls, isEmpty);
+    bridge.configurationOpen = false;
+    await bridge.pollErpCommands();
+    expect(pulls, hasLength(1));
+  });
   test('status checks the ECR without printing and reports unavailable hardware', () async {
     final status = await bridge.run('status', 'status-ready', {});
     expect(status['outcome'], 'succeeded');
     expect(status['ecrReady'], isTrue);
+    expect((status['ecr'] as Map)['reportCapabilities'], ['registerAmounts', 'fiscalMemorySummary', 'fiscalMemoryStatus', 'fiscalMemorySummaryPrint']);
+    expect(status['capabilities'], isNot(contains('registerAmounts')));
+    expect((status['ecr'] as Map)['settingsCapabilities'],
+        ['fiscalSettingsCatalog', 'fiscalSettingsRead', 'fiscalSettingsWrite']);
+    expect(status['capabilities'], isNot(contains('fiscalSettingsWrite')));
+    expect((status['ecr'] as Map)['erpSettingsVersion'], 1);
     device.offline = true;
     final unavailable = await bridge.run('status', 'status-offline', {});
     expect(unavailable['ecrReady'], isFalse);
+    expect((unavailable['ecr'] as Map).containsKey('settingsCapabilities'), isFalse);
+    expect((unavailable['ecr'] as Map).containsKey('erpSettingsVersion'), isFalse);
     expect(unavailable['message'], contains('oprită sau inaccesibilă'));
     expect(device.prints, 0);
     expect(device.reports, 0);

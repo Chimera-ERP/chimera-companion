@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'debug_panel.dart';
 import 'local_server.dart';
+import 'fiscal_settings_command.dart';
 import 'local_tls.dart';
 import 'connectivity_client.dart';
 import 'tls_provisioning.dart';
@@ -15,6 +17,8 @@ import 'customer_display.dart';
 import 'customer_display_bundle.dart';
 import 'package:crypto/crypto.dart';
 import 'erp_commands.dart';
+import 'signage/signage_bridge.dart';
+import 'setup_profile.dart' show companionRuntimeModeKey;
 import 'diagnostic_outbox.dart';
 import 'security/device_identity.dart';
 import 'security/offline_session.dart';
@@ -27,7 +31,10 @@ import 'hardware/command_executor.dart';
 import 'hardware/contracts.dart';
 import 'hardware/connection.dart';
 import 'hardware/fiscal_device.dart';
+import 'hardware/fp21_bluetooth_link.dart';
 import 'hardware/tremol_adapter.dart';
+import 'hardware/tremol_report_diagnostics.dart';
+import 'hardware/tremol_settings.dart' show TremolClockRejection, TremolFooterRejection;
 import 'hardware/json_transport.dart';
 import 'hardware/runtime.dart';
 import 'hardware/viva_adapter.dart';
@@ -50,6 +57,11 @@ const companionOperations = [
   'saleAbandon',
   'saleExternalPaymentConfirm',
   'fiscalPolicy',
+  'registerAmounts',
+  'fiscalMemorySummary',
+  'fiscalMemorySummaryPrint',
+  'fiscalMemoryStatus',
+  ...fiscalSettingsOperations,
   'cashDeposit',
   'cashWithdraw',
   'nonFiscal',
@@ -74,32 +86,64 @@ extension on FiscalEndpoint {
 
 /// Monitoring and command dispatch have the same lifetime as the local server.
 class LocalBridge extends ChangeNotifier {
+  static const _salePreparation = {
+    'saleAuthorize',
+    'saleExternalPaymentConfirm',
+    'salePaymentStart',
+  };
+
   LocalBridge({
     CommandJournal? journal,
     OfflineSession? security,
+    @visibleForTesting ErpCommands? erpCommands,
     this.paymentFactory,
+    @visibleForTesting this.signagePost,
+    @visibleForTesting this.postHeartbeat,
     this.printerSend = sendPrinterBytes,
-    FiscalDevice Function(Map<String, dynamic>)? deviceFactory,
-  }) : _deviceFactory = deviceFactory ?? FiscalDevice.fromSettings {
+    this._deviceFactory,
+  }) {
     _journal = journal;
     _security = security;
+    _erpCommands = erpCommands;
   }
-  final FiscalDevice Function(Map<String, dynamic>) _deviceFactory;
+  final FiscalDevice Function(Map<String, dynamic>)? _deviceFactory;
+  final _checkoutLink = Fp21BluetoothLink();
   final PrinterSend printerSend;
+  final SignagePost? signagePost;
+  final Future<Map<String, dynamic>> Function(Map<String, Object?>)? postHeartbeat;
+  bool _signageOnly = false;
+  bool get signageOnly => _signageOnly;
+  bool get signageRunning => _signage != null;
+  bool _transitioning = false, _foregroundStarted = false;
+  bool get _posBlocked => _closed || _transitioning || _signageOnly;
+  Future<void>? _signagePoll, _commandPoll;
+  Future<void> Function()? _tickSignage;
   bool _hasEcr(Map<String, dynamic>? settings) {
     final field = (settings?['transport'] ?? 'lan') == 'lan' ? 'host' : 'deviceId';
     final identity = settings?[field];
     return identity is String && identity.trim().isNotEmpty;
   }
 
-  FiscalDevice _configuredDevice(Map<String, dynamic> settings) {
+  FiscalDevice _configuredDevice(
+    Map<String, dynamic> settings, {
+    bool checkout = false,
+  }) {
     if (!_hasEcr(settings)) {
       throw StateError('Casa de marcat nu este configurată.');
     }
-    final device = _deviceFactory({...settings, 'loyaltyPaymentCode': null});
+    FiscalDevice create(String? code) {
+      final values = {...settings, 'loyaltyPaymentCode': code};
+      return _deviceFactory?.call(values) ??
+          FiscalDevice.fromSettings(
+            values,
+            checkoutLink: checkout ? _checkoutLink : null,
+          );
+    }
+
+    final device = create(null);
     final endpoint = device.connection.target;
     final code = _security?.loyaltyPaymentCode(endpoint.rosterHost, endpoint.rosterPort);
-    return code == null ? device : _deviceFactory({...settings, 'loyaltyPaymentCode': code});
+    return code == null ? device : create(code);
   }
 
   // Admissions predate serial support and are keyed by equipment and sale.
@@ -153,6 +197,8 @@ class LocalBridge extends ChangeNotifier {
   Timer? _timer;
   Timer? _connectivityTimer;
   Timer? _erpCommandsTimer;
+  Timer? _signageTimer;
+  SignageBridge? _signage;
   ErpCommands? _erpCommands;
   DiagnosticOutbox? _diagnostics;
   Future<void> Function(String, String)? _errorReporter;
@@ -167,7 +213,12 @@ class LocalBridge extends ChangeNotifier {
   bool _publishAgain = false;
   Future<void>? _starting;
   Future<void>? _refreshing;
-  bool configurationOpen = false;
+  bool _configurationOpen = false;
+  bool get configurationOpen => _configurationOpen;
+  set configurationOpen(bool value) {
+    _configurationOpen = value;
+    if (value) unawaited(_checkoutLink.release());
+  }
   int? get port => _server?.port;
   bool get busy => _executing || _tlsReloading;
   bool erpConnected = false, posActive = false;
@@ -212,13 +263,25 @@ class LocalBridge extends ChangeNotifier {
 
   Future<Map<String, dynamic>> _erp(
     String path,
-    Map<String, Object?> payload,
-  ) async {
+    Map<String, Object?> payload, {
+    String? expectedDevice,
+    String? expectedLocation,
+    String? expectedOrg,
+    String? expectedOrigin,
+  }) async {
     final pairing = await currentDevicePairing();
+    if (expectedDevice != null &&
+        (expectedDevice != pairing['device_id'] || expectedLocation != pairing['location_id'] ||
+         expectedOrg != deviceTokenClaims(pairing['token'] as String)['org'])) {
+      throw StateError('Companion enrollment changed');
+    }
     companionId = pairing['device_id'] as String?;
     locationId = pairing['location_id'] as String?;
     final base = Uri.parse(pairing['erp_url'] as String);
     if (base.scheme != 'https') throw StateError('ERP HTTPS required');
+    if (expectedOrigin != null && base.origin != expectedOrigin) {
+      throw StateError('Companion ERP origin changed');
+    }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       final request = await client.postUrl(base.resolve(path));
@@ -237,6 +300,10 @@ class LocalBridge extends ChangeNotifier {
           .join()
           .timeout(const Duration(seconds: 5));
       if (response.statusCode != 200) {
+        if (response.statusCode == 404 && expectedDevice != null &&
+            path.startsWith('/api/signage/companion/publications/') && path.endsWith('/complete')) {
+          throw const SignageReceiptRetired();
+        }
         throw HttpException('Chimera ${response.statusCode}');
       }
       return jsonDecode(text) as Map<String, dynamic>;
@@ -247,25 +314,38 @@ class LocalBridge extends ChangeNotifier {
 
   Future<void> start() =>
       _starting ??= _start().whenComplete(() => _starting = null);
-  Future<void> _start() async {
-    if (_server != null || _closed) return;
-    final directory = await getApplicationSupportDirectory();
-    final tlsDirectory = Directory('${directory.path}/local-tls');
-    LocalTls tls;
+  Future<void> applySavedMode() async {
     try {
-      tls = await LocalTls.load(tlsDirectory);
-    } on FormatException {
-      // An expired managed certificate can be renewed before exposing the
-      // listener. Manual/invalid setups still fail closed if no renewal exists.
-      await ConnectivityClient(
-        provisioning: TlsProvisioning(tlsDirectory),
-      ).maintain();
-      tls = await LocalTls.load(tlsDirectory);
+      await _starting;
+    } catch (_) {
+      // The old POS start may have failed to bind the legacy service's port.
+      // The newly selected runtime must still be able to start.
     }
-    _journal = CommandJournal(
-      File('${directory.path}/hardware-commands.jsonl'),
-    );
-    history = await _journal!.recent();
+    if (!_closed) await start();
+  }
+
+  Future<void> _start() async {
+    if (_closed) return;
+    final mode = await _storage.read(key: companionRuntimeModeKey);
+    if (mode != null && mode != 'standard' && mode != 'signageOnly') {
+      throw const FormatException('Unknown Companion runtime mode');
+    }
+    final only = mode == 'signageOnly';
+    if (_signageOnly == only && (_server != null || _signage != null)) return;
+    if (_signageOnly != only) {
+      // A previous POS start may have loaded adapters before its TLS bind failed.
+      if (busy) throw StateError('Companion ocupat. Termină operațiunea înainte de a schimba modul.');
+      _transitioning = true;
+      try {
+        await _stopRuntime();
+        await _stopForeground();
+      } finally {
+        _transitioning = false;
+      }
+    }
+    _signageOnly = only;
+    final directory = await getApplicationSupportDirectory();
+    if (_closed) return;
     final pairing = await _read('erp_pairing_v1');
     if (pairing == null ||
         pairing['location_id'] is! String ||
@@ -285,6 +365,38 @@ class LocalBridge extends ChangeNotifier {
             as Map<String, dynamic>;
     final org = pairing['org'] ?? pairing['org_id'] ?? enrolledClaims['org'];
     if (org is! String) throw StateError('Organization required');
+    if (_signageOnly) {
+      if (defaultTargetPlatform != TargetPlatform.android) {
+        throw UnsupportedError('Serviciul de afișaj necesită Android.');
+      }
+      companionId = pairing['device_id'] as String;
+      locationId = pairing['location_id'] as String;
+      final name = pairing['location_name'];
+      location = name is String && name.trim().isNotEmpty
+          ? name.trim()
+          : 'Locație asociată';
+      await _startForeground();
+      if (_closed) return;
+      _startSignage(directory, org, locationId!, companionId!);
+      _changed();
+      return;
+    }
+    final tlsDirectory = Directory('${directory.path}/local-tls');
+    LocalTls tls;
+    try {
+      tls = await LocalTls.load(tlsDirectory);
+    } on FormatException {
+      // An expired managed certificate can be renewed before exposing the
+      // listener. Manual/invalid setups still fail closed if no renewal exists.
+      await ConnectivityClient(
+        provisioning: TlsProvisioning(tlsDirectory),
+      ).maintain();
+      tls = await LocalTls.load(tlsDirectory);
+    }
+    _journal = CommandJournal(
+      File('${directory.path}/hardware-commands.jsonl'),
+    );
+    history = await _journal!.recent();
     _displayBundle = CustomerDisplayBundle(
       Directory(
         '${directory.path}/customer-displays/${sha256.convert(utf8.encode('$org:${pairing['location_id']}'))}',
@@ -316,58 +428,16 @@ class LocalBridge extends ChangeNotifier {
       } catch (_) {}
     };
     reportCompanionError = _errorReporter;
-    _erpCommands = ErpCommands(
-      post: _erp,
-      verify: security.verifyErp,
+    _erpCommands = managementClient(
+      post: (path, body) => _erp(
+        path,
+        body,
+        expectedDevice: security.companion,
+        expectedLocation: security.location,
+        expectedOrg: security.org,
+        expectedOrigin: Uri.parse(pairing['erp_url'] as String).origin,
+      ),
       sign: identity.sign,
-      dispatch: (grant, payload) =>
-          [
-            'companionDiagnostics',
-            'companionRefreshAuthorization',
-          ].contains(grant['operations'].single)
-          ? _runCompanionControl(grant)
-          : run(
-              (grant['operations'] as List).single as String,
-              grant['commandId'] as String,
-              payload,
-              expectedEndpoint: grant['equipment'] as String,
-              authorizationExpires: DateTime.fromMillisecondsSinceEpoch(
-                (grant['exp'] as int) * 1000,
-              ),
-            ),
-      recover: (grant, payload) async {
-        if ([
-          'companionDiagnostics',
-          'companionRefreshAuthorization',
-        ].contains(grant['operations'].single)) {
-          return _runCompanionControl(grant, recover: true);
-        }
-        final settings = await _read('local_hardware_v1');
-        if (settings == null) {
-          return {
-            'outcome': 'unknown',
-            'message':
-                'Configurație indisponibilă; comanda nu a fost retrimisă.',
-          };
-        }
-        final device = _configuredDevice(settings);
-        if (grant['equipment'] != device.connection.target.key) {
-          return {'outcome': 'unknown', 'message': 'Recuperează comanda pe conexiunea fiscală originală.'};
-        }
-        final recorded = await _journal!.lookup(
-          id: grant['commandId'] as String,
-          deviceId: device.id,
-          operation: (grant['operations'] as List).single as String,
-          payload: payload,
-        );
-        return {
-          'outcome': recorded?.outcome.name ?? 'unknown',
-          'reference': recorded?.reference,
-          'message':
-              recorded?.message ??
-              'Nu există confirmare locală. Comanda nu a fost retrimisă.',
-        };
-      },
     );
     try {
       await _erp('/api/devices/companion/offline/identity', {
@@ -413,15 +483,16 @@ class LocalBridge extends ChangeNotifier {
       allowedHosts: tls.allowedHosts,
     );
     _server = server;
+    if (Platform.isAndroid) {
+      _startSignage(directory, org, pairing['location_id'] as String, pairing['device_id'] as String);
+    }
     _activeTls = tls;
     final bundle = File('${directory.path}/local-tls/bundle.json');
     _activeBundle = await bundle.exists() ? await bundle.readAsString() : null;
     localUrls = [tls.origin.origin];
     if (Platform.isAndroid) {
       try {
-        await const MethodChannel(
-          'chimera/lifecycle',
-        ).invokeMethod<bool>('start');
+        await _startForeground();
       } catch (_) {
         debugLog(
           'Serviciul de fundal nu a pornit; păstrează Companion deschis.',
@@ -445,12 +516,157 @@ class LocalBridge extends ChangeNotifier {
     );
   }
 
-  Future<void> pollErpCommands() async {
-    if (_closed || configurationOpen || busy || _checking) return;
+  Future<void> _startForeground() async {
+    final active = await const MethodChannel('chimera/lifecycle')
+        .invokeMethod<bool>('start', {'signageOnly': _signageOnly});
+    if (active != true) throw StateError('Serviciul de fundal nu a pornit.');
+    _foregroundStarted = true;
+  }
+
+  Future<void> _stopForeground() async {
+    if (!_foregroundStarted) return;
+    await const MethodChannel('chimera/lifecycle').invokeMethod<bool>('stop');
+    _foregroundStarted = false;
+  }
+
+  void _startSignage(Directory directory, String org, String location, String device) {
+    final post = signagePost ?? (String path, Map<String, Object?> body) =>
+        _erp(path, body, expectedDevice: device, expectedLocation: location, expectedOrg: org);
+    bool identityRegistered = !_signageOnly;
+    bool syncFailed = false;
+    late final SignageBridge signage;
+    signage = SignageBridge(
+      location: location,
+      directory: SignageBridge.journal(directory, org, location, device),
+      post: (path, body) async {
+        final response = await post(path, body);
+        final binding = response['binding'];
+        if (_signageOnly && binding is Map && binding['receiverPort'] == 8765) {
+          throw const FormatException('Portul 8765 este rezervat serviciului POS.');
+        }
+        if (_signageOnly && identical(_signage, signage)) {
+          erpConnected = true;
+          lastPublished = DateTime.now();
+          _changed();
+        }
+        return response;
+      },
+    );
+    _signage = signage;
+    Future<void> tick() async {
+      try {
+        if (!identityRegistered) {
+          await post('/api/devices/companion/offline/identity', {'public_jwk': await DeviceIdentity().publicKey()});
+          identityRegistered = true;
+        }
+        if (!identical(_signage, signage) || _closed) return;
+        await signage.tick();
+        syncFailed = false;
+      } catch (error) {
+        if (!identical(_signage, signage) || _closed) return;
+        if (_signageOnly) erpConnected = false;
+        if (!syncFailed) debugLog('Sincronizarea afișajelor digitale a eșuat (${error.runtimeType}).');
+        syncFailed = true;
+        _changed();
+      }
+    }
+    _tickSignage = () => _signagePoll ??= tick().whenComplete(() => _signagePoll = null);
+    _signageTimer = Timer.periodic(const Duration(seconds: 15), (_) => unawaited(_tickSignage?.call()));
+    unawaited(_tickSignage!());
+  }
+
+  ErpCommands managementClient({
+    required Future<Map<String, dynamic>> Function(String, Map<String, Object?>)
+    post,
+    required Future<String> Function(String) sign,
+  }) {
+    final security = _security!;
+    return ErpCommands(
+      post: post,
+      verify: security.verifyErp,
+      sign: sign,
+      dispatch: (grant, payload) {
+        final operation = (grant['operations'] as List).single as String;
+        if (fiscalSettingsOperations.contains(operation)) {
+          return _run(
+            operation,
+            grant['commandId'],
+            payload,
+            expectedEndpoint: grant['equipment'],
+            authorizationExpires: DateTime.fromMillisecondsSinceEpoch(
+              (grant['exp'] as int) * 1000,
+            ),
+            erpSettingsGrant: grant,
+          );
+        }
+        return [
+              'companionDiagnostics',
+              'companionRefreshAuthorization',
+            ].contains(grant['operations'].single)
+            ? _runCompanionControl(grant)
+            : run(
+                (grant['operations'] as List).single as String,
+                grant['commandId'] as String,
+                payload,
+                expectedEndpoint: grant['equipment'] as String,
+                authorizationExpires: DateTime.fromMillisecondsSinceEpoch(
+                  (grant['exp'] as int) * 1000,
+                ),
+              );
+      },
+      recover: (grant, payload) async {
+        if ([
+          'companionDiagnostics',
+          'companionRefreshAuthorization',
+        ].contains(grant['operations'].single)) {
+          return _runCompanionControl(grant, recover: true);
+        }
+        final settings = await _read('local_hardware_v1');
+        if (settings == null) {
+          return {
+            'outcome': 'unknown',
+            'message':
+                'Configurație indisponibilă; comanda nu a fost retrimisă.',
+          };
+        }
+        final device = _configuredDevice(settings);
+        if (grant['equipment'] != device.connection.target.key) {
+          return {
+            'outcome': 'unknown',
+            'message': 'Recuperează comanda pe conexiunea fiscală originală.',
+          };
+        }
+        final recorded = await _journal!.lookup(
+          id: grant['commandId'] as String,
+          deviceId: device.id,
+          operation: (grant['operations'] as List).single as String,
+          payload: payload,
+        );
+        return {
+          'outcome': recorded?.outcome.name ?? 'unknown',
+          'reference': recorded?.reference,
+          'message':
+              recorded?.message ??
+              'Nu există confirmare locală. Comanda nu a fost retrimisă.',
+        };
+      },
+    );
+  }
+
+  Future<void> pollErpCommands() =>
+      _commandPoll ??= _pollErpCommands().whenComplete(() => _commandPoll = null);
+
+  Future<void> _pollErpCommands() async {
+    if (_posBlocked || configurationOpen || busy) return;
     try {
+      // Both timers run every 15 seconds. Dropping polls during a status
+      // read can starve the ERP queue for the entire lifetime of the app.
+      if (_checking) await _refreshing;
+      if (_posBlocked || configurationOpen || busy || _checking) return;
       try {
         await _diagnostics?.flush();
       } catch (_) {}
+      if (_posBlocked || configurationOpen || busy || _checking) return;
       await _erpCommands?.poll();
     } catch (_) {
       debugLog(
@@ -519,7 +735,7 @@ class LocalBridge extends ChangeNotifier {
   Future<void> maintainConnectivity() => _maintaining ??=
       _maintainConnectivity().whenComplete(() => _maintaining = null);
   Future<void> _maintainConnectivity() async {
-    if (_closed || configurationOpen || busy) return;
+    if (_posBlocked || configurationOpen || busy) return;
     final directory = await getApplicationSupportDirectory();
     final tlsDirectory = Directory('${directory.path}/local-tls');
     final bundle = File('${tlsDirectory.path}/bundle.json');
@@ -608,7 +824,8 @@ class LocalBridge extends ChangeNotifier {
 
   Future<void> _publishLatest() async {
     try {
-      final result = await _erp('/api/devices/companion/heartbeat', snapshot);
+      final result = await (postHeartbeat?.call(snapshot) ??
+          _erp('/api/devices/companion/heartbeat', snapshot));
       if (_security != null) {
         final settings = await _read('local_hardware_v1');
         if (settings != null) {
@@ -755,20 +972,30 @@ class LocalBridge extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh() =>
+  // Explicit refresh and startup also wait for ERP registration. A local POS
+  // command only needs the hardware check; the publisher has its own queue.
+  Future<void> refresh() async {
+    await _refreshHardware();
+    await _publishing;
+  }
+
+  Future<void> _refreshHardware() =>
       _refreshing ??= _refresh().whenComplete(() => _refreshing = null);
 
   Future<void> _refresh() async {
-    if (_checking || _closed) return;
+    if (_checking || _closed || _transitioning) return;
+    if (_signageOnly) { await _tickSignage?.call(); return; }
     if (busy || configurationOpen) {
       await _recordHardwareErrors();
-      await _publish();
+      unawaited(_publish());
       return;
     }
     _checking = true;
     try {
       final settings = await _read('local_hardware_v1');
+      if (_posBlocked || configurationOpen) return;
       if (!_hasEcr(settings)) {
+        await _checkoutLink.release();
         ecr = {
           'state': 'unconfigured',
           'message': 'Configurează casa de marcat',
@@ -777,7 +1004,10 @@ class LocalBridge extends ChangeNotifier {
         };
       } else {
         try {
-          final device = _configuredDevice(settings!);
+          final device = _configuredDevice(settings!, checkout: true);
+          if (device.connection.model != FiscalModel.tremolFp21) {
+            await _checkoutLink.release();
+          }
           final state = await device.readStatus();
           ecr = {
             'state': state.ready ? 'ready' : 'error',
@@ -786,10 +1016,17 @@ class LocalBridge extends ChangeNotifier {
             'name': device.name,
             'model': device.connection.model.name,
             'capabilities': device.capabilities,
+            if (device.settingsCatalog.isNotEmpty) ...{
+              'settingsCapabilities': fiscalSettingsOperations,
+              'erpSettingsVersion': 1,
+            },
+            if (device.reportCapabilities.isNotEmpty) 'reportCapabilities': device.reportCapabilities,
           };
         } catch (error) {
           ecr = {
-            ...ecr,
+            ...(Map<String, dynamic>.from(ecr)
+              ..remove('settingsCapabilities')
+              ..remove('erpSettingsVersion')),
             'state': 'error',
             'message': error is TremolLanPasswordRequired
                 ? error.toString()
@@ -830,7 +1067,7 @@ class LocalBridge extends ChangeNotifier {
         }
       }
       await _recordHardwareErrors();
-      await _publish();
+      unawaited(_publish());
     } finally {
       _checking = false;
       _changed();
@@ -867,7 +1104,7 @@ class LocalBridge extends ChangeNotifier {
   ) async {
     final security = _security;
     final journal = _journal;
-    if (security == null || journal == null) {
+    if (_posBlocked || security == null || journal == null) {
       throw const FormatException('Production print trust unavailable');
     }
     final job = ProductionPrintJob(payload);
@@ -883,7 +1120,7 @@ class LocalBridge extends ChangeNotifier {
   ) async {
     final security = _security;
     final journal = _journal;
-    if (security == null || journal == null) {
+    if (_posBlocked || security == null || journal == null) {
       throw const FormatException('Production label trust unavailable');
     }
     final payload = Map<String, dynamic>.from(body['payload']);
@@ -946,7 +1183,7 @@ class LocalBridge extends ChangeNotifier {
             authorize: () async {
               await authorize();
               final current = await _read('production_printer_v1');
-              if (busy ||
+              if (_posBlocked || busy ||
                   configurationOpen ||
                   current == null ||
                   canonicalJson(current) != canonicalJson(saved) ||
@@ -993,7 +1230,41 @@ class LocalBridge extends ChangeNotifier {
     Map<String, dynamic> payload, {
     String? expectedEndpoint,
     DateTime? authorizationExpires,
+  }) => _run(
+    operation,
+    id,
+    payload,
+    expectedEndpoint: expectedEndpoint,
+    authorizationExpires: authorizationExpires,
+  );
+
+  Future<Map<String, Object?>> _run(
+    String operation,
+    String id,
+    Map<String, dynamic> payload, {
+    String? expectedEndpoint,
+    DateTime? authorizationExpires,
+    Map<String, dynamic>? erpSettingsGrant,
   }) async {
+    if (_posBlocked) return {'outcome': 'rejected', 'message': 'Serviciul POS este oprit.'};
+    if (fiscalSettingsOperations.contains(operation) &&
+        (_security == null ||
+            authorizationExpires == null ||
+            !_settingsGrantCurrent(
+              payload,
+              authorizationExpires,
+              erpSettingsGrant,
+            ))) {
+      throw const FormatException('Verified settings authorization required');
+    }
+    if (operation == 'fiscalSettingsWrite' &&
+        activeCommand != null &&
+        activeCommand!['id'] != id) {
+      return {
+        'outcome': 'rejected',
+        'message': 'Companion execută deja o comandă.',
+      };
+    }
     if (operation == 'customerDisplay') {
       if (authorizationExpires == null ||
           !authorizationExpires.isAfter(DateTime.now())) {
@@ -1031,7 +1302,16 @@ class LocalBridge extends ChangeNotifier {
       equipment: equipment,
       id: id,
       operation: operation,
-      payload: payload,
+      payload: erpSettingsGrant == null
+          ? payload
+          : {
+              'erpSettings': true,
+              'actor': erpSettingsGrant['sub'],
+              'equipmentId': erpSettingsGrant['equipmentId'],
+              'equipmentVersion': erpSettingsGrant['equipmentVersion'],
+                  'equipmentModel': erpSettingsGrant['equipmentModel'],
+              'business': payload,
+            },
       dispatch: () async {
         if (authorizationExpires != null &&
             !authorizationExpires.isAfter(DateTime.now())) {
@@ -1080,7 +1360,14 @@ class LocalBridge extends ChangeNotifier {
                 'Asociază explicit echipamentul cu acest Companion în ERP.',
           };
         }
-        return _runNow(operation, id, payload);
+        return _runNow(
+          operation,
+          id,
+          payload,
+          authorizationExpires: authorizationExpires,
+          expectedEquipment: equipment,
+          erpSettingsGrant: erpSettingsGrant,
+        );
       },
     );
   }
@@ -1088,8 +1375,12 @@ class LocalBridge extends ChangeNotifier {
   Future<Map<String, Object?>> _runNow(
     String operation,
     String id,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    DateTime? authorizationExpires,
+    String? expectedEquipment,
+    Map<String, dynamic>? erpSettingsGrant,
+  }) async {
+    if (_posBlocked) return {'outcome': 'rejected', 'message': 'Serviciul POS este oprit.'};
     if (operation == 'status') {
       if (!_scaleRestored) {
         _scaleRestored = true;
@@ -1104,7 +1395,7 @@ class LocalBridge extends ChangeNotifier {
           'scale': await scales.snapshot(),
         };
       }
-      await refresh();
+      await _refreshHardware();
       return {
         ...snapshot,
         'outcome': 'succeeded',
@@ -1137,6 +1428,7 @@ class LocalBridge extends ChangeNotifier {
               'payment',
               'paymentTest',
               'xReport',
+              'fiscalMemorySummaryPrint',
               'zReport',
               'nonFiscal',
               'cashDeposit',
@@ -1149,7 +1441,7 @@ class LocalBridge extends ChangeNotifier {
     // A background read must not turn a retry of a confirmed command into a
     // rejection: wait for the read, then let the journal return its result.
     if (_checking) await _refreshing;
-    if (busy || configurationOpen) {
+    if (_posBlocked || busy || configurationOpen) {
       return {
         'outcome': payload['recoveryOnly'] == true || activeCommand?['id'] == id
             ? 'unknown'
@@ -1199,31 +1491,12 @@ class LocalBridge extends ChangeNotifier {
         }
         if (operation == 'drawerCountStart') {
           final deviceId = _configuredDevice(settings).id;
-          final settled = await journal.confirmedReceiptIds(deviceId);
-          for (final entry in (await _storage.readAll()).entries.where(
-            (e) => e.key.startsWith('sale_admission_'),
-          )) {
-            final admission = jsonDecode(entry.value);
-            if (admission is! Map || admission['saleId'] is! String) {
-              throw const FormatException('Invalid persisted sale admission');
-            }
-            if (admission['equipmentId'] != null &&
-                admission['equipmentId'] != deviceId) {
-              continue;
-            }
-            if (admission['lifecycleVersion'] == 1 &&
-                SaleLifecycle.restore(
-                  Map<String, dynamic>.from(admission),
-                ).abandoned) {
-              continue;
-            }
-            if (!settled.contains(admission['saleId'])) {
-              return {
-                'outcome': 'rejected',
-                'message':
-                    'Există o vânzare autorizată nefinalizată. Recuperează plata și bonul înainte de numărare.',
-              };
-            }
+          if (await _hasPendingSale(journal, deviceId)) {
+            return {
+              'outcome': 'rejected',
+              'message':
+                  'Există o vânzare autorizată nefinalizată. Recuperează plata și bonul înainte de numărare.',
+            };
           }
           if (await journal.hasUnresolvedDrawerEffects(
             _configuredDevice(settings).id,
@@ -1251,9 +1524,208 @@ class LocalBridge extends ChangeNotifier {
               : 'Sertar eliberat.',
         };
       }
+      // The POS polls the day status even while a card is being confirmed.
+      // It reads the register under the same lock. Actual reports stay isolated.
+      final checkout = (_salePreparation.contains(operation) ||
+              operation == 'fiscalPolicy' ||
+              operation == 'fiscalReceipt') &&
+          payload['recoveryOnly'] != true &&
+          payload['documentMode'] != 'nonfiscal';
+      if (!checkout) await _checkoutLink.release();
       final device = operation == 'payment' || operation == 'paymentTest'
           ? null
-          : _configuredDevice(settings);
+          : _configuredDevice(settings, checkout: checkout);
+      if (fiscalSettingsOperations.contains(operation)) {
+        final fiscal = device!;
+        final endpoint = fiscal.connection.target;
+        if (fiscal.id != expectedEquipment ||
+            (erpSettingsGrant != null && fiscal.connection.model.name != erpSettingsGrant['equipmentModel']) ||
+            !_settingsGrantCurrent(
+              payload,
+              authorizationExpires!,
+              erpSettingsGrant,
+            ) ||
+            !_security!.ownsEquipment(
+              'ecr',
+              endpoint.rosterHost,
+              endpoint.rosterPort,
+            )) {
+          throw const FormatException(
+            'Current equipment authorization required',
+          );
+        }
+        if (fiscal.settingsCatalog.isEmpty) {
+          return {
+            'outcome': 'rejected',
+            'message': 'Setările nu sunt disponibile pe această casă.',
+          };
+        }
+        if (operation == 'fiscalSettingsCatalog') {
+          return {
+            'outcome': 'succeeded',
+            'settingsCatalog': fiscal.settingsCatalog,
+          };
+        }
+        final settingId = payload['settingId'] as String;
+        final selector = payload['selector'] as Map<String, dynamic>;
+        if (operation == 'fiscalSettingsRead') {
+          try {
+            return {
+              'outcome': 'succeeded',
+              'settingValues': await fiscal.readSettings(settingId, selector),
+            };
+          } catch (_) {
+            return {
+              'outcome': 'rejected',
+              'message': 'Setarea nu a putut fi citită.',
+            };
+          }
+        }
+        // Keep low-entropy values (e.g. operator PINs) out of persistent hashes.
+        const keyName = 'fiscal_settings_journal_key_v1';
+        var key = await _storage.read(key: keyName);
+        if (key == null) {
+          final random = Random.secure();
+          key = base64Encode(List.generate(32, (_) => random.nextInt(256)));
+          await _storage.write(key: keyName, value: key);
+        }
+        final binding = Hmac(sha256, base64Decode(key))
+            .convert(
+              utf8.encode(
+                canonicalJson({
+                  'org': _security!.org,
+                  'location': _security!.location,
+                  'companion': _security!.companion,
+                  'commandId': id,
+                  if (erpSettingsGrant == null) ...{
+                    'operatorId': payload['operatorId'],
+                    'posId': payload['posId'],
+                  } else ...{
+                    'erpActor': erpSettingsGrant['sub'],
+                    'equipmentId': erpSettingsGrant['equipmentId'],
+                    'equipmentVersion': erpSettingsGrant['equipmentVersion'],
+                    'equipmentModel': erpSettingsGrant['equipmentModel'],
+                  },
+                  'settingId': settingId,
+                  'selector': selector,
+                  'values': payload['values'],
+                }),
+              ),
+            )
+            .toString();
+        final result = await journal.execute(
+          id: id,
+          deviceId: fiscal.id,
+          operation: operation,
+          payload: {'binding': binding},
+          dispatch: () async {
+            if (drawerLock != null ||
+                await _hasPendingSale(journal, fiscal.id) ||
+                await journal.hasUnresolvedDrawerEffects(fiscal.id)) {
+              return const HardwareResult(
+                CommandOutcome.rejected,
+                message:
+                    'Finalizează vânzarea, numărarea sau recuperarea înainte de configurare.',
+              );
+            }
+            if (erpSettingsGrant != null) {
+              final latest = await _read('local_hardware_v1');
+              if (!_hasEcr(latest) || _configuredDevice(latest!).id != fiscal.id) {
+                return const HardwareResult(CommandOutcome.rejected,
+                    message: 'Casa configurată s-a schimbat.');
+              }
+            }
+            if (!_settingsGrantCurrent(
+                  payload,
+                  authorizationExpires,
+                  erpSettingsGrant,
+                ) ||
+                !_security!.ownsEquipment(
+                  'ecr',
+                  endpoint.rosterHost,
+                  endpoint.rosterPort,
+                )) {
+              return const HardwareResult(
+                CommandOutcome.rejected,
+                message: 'Autorizarea setării a expirat.',
+              );
+            }
+            try {
+              await fiscal.writeSettings(
+                settingId,
+                selector,
+                payload['values'] as Map<String, dynamic>,
+              );
+              return const HardwareResult(
+                CommandOutcome.succeeded,
+                message: 'Setare salvată.',
+              );
+            } on TremolClockRejection catch (error) {
+              return HardwareResult(CommandOutcome.rejected, message: error.message);
+            } on TremolFooterRejection catch (error) {
+              return HardwareResult(CommandOutcome.rejected, message: error.message);
+            } on FormatException {
+              return const HardwareResult(
+                CommandOutcome.rejected,
+                message: 'Setare refuzată.',
+              );
+            } on ArgumentError {
+              return const HardwareResult(
+                CommandOutcome.rejected,
+                message: 'Setare invalidă.',
+              );
+            } on UnsupportedError {
+              return const HardwareResult(
+                CommandOutcome.rejected,
+                message: 'Setare indisponibilă.',
+              );
+            }
+          },
+        );
+        return {
+          'outcome': result.outcome.name,
+          if (result.outcome != CommandOutcome.succeeded)
+            'message': result.message,
+        };
+      }
+      if (operation == 'registerAmounts' ||
+          operation == 'fiscalMemorySummary' || operation == 'fiscalMemoryStatus') {
+        if (_security == null ||
+            payload['operatorId'] is! String ||
+            payload['posId'] is! String) {
+          throw const FormatException(
+            'Verified operator required for fiscal reporting',
+          );
+        }
+        if (operation == 'registerAmounts' && drawerLock != null) {
+          return {
+            'outcome': 'rejected',
+            'reasonCode': 'drawer_count_active',
+            'message': 'Sertarul este în numărare.',
+          };
+        }
+        try {
+          final report = await device!.readReport(operation, payload);
+          return {
+            'outcome': 'succeeded',
+            operation: report,
+            'message': 'Raport citit din casa de marcat.',
+          };
+        } on TremolReportFailure catch (failure) {
+          return {'outcome':'rejected', 'reasonCode':failure.code, 'message':failure.message};
+        } catch (_) {
+          return {
+            'outcome': 'rejected',
+            'message': 'Raportul nu a putut fi citit din casa de marcat.',
+          };
+        }
+      }
+      if (operation == 'fiscalMemorySummaryPrint' &&
+          (_security == null || payload['operatorId'] is! String || payload['posId'] is! String ||
+            payload['confirmPrint'] != true || payload['fromDate'] is! String || payload['toDate'] is! String ||
+            !device!.reportCapabilities.contains(operation))) {
+        return {'outcome': 'rejected', 'message': 'Tipărirea centralizatorului este indisponibilă.'};
+      }
       if (operation == 'fiscalPolicy') {
         if (_security == null ||
             payload['operatorId'] is! String ||
@@ -1644,6 +2116,16 @@ class LocalBridge extends ChangeNotifier {
           if (existing?['receiptPreflightVersion'] == 1) {
             _verifyReceiptConfiguration(device, draft, existing!);
           } else {
+            if (draft.claimToken != null) {
+              if (!preflightRequested) {
+                throw ArgumentError('Actualizează POS pentru bonuri cu QR.');
+              }
+              _security!.verifyReceiptOrigin(
+                draft.claimOrigin!,
+                draft.fidelityVersion!,
+                nonFiscal: draft.documentMode == 'nonfiscal',
+              );
+            }
             device.validateReceipt(draft);
           }
         } on ArgumentError catch (error) {
@@ -1679,6 +2161,8 @@ class LocalBridge extends ChangeNotifier {
           );
           if (draft.claimToken != null) {
             admission['claimToken'] = draft.claimToken;
+            admission['claimOrigin'] = draft.claimOrigin;
+            admission['fidelityVersion'] = draft.fidelityVersion;
           }
         }
         final issued =
@@ -1711,6 +2195,7 @@ class LocalBridge extends ChangeNotifier {
           final hash=CommandJournal.fingerprint(device.id,operation,business);
           final evidence=await _read('receipt_${CommandJournal.fingerprint(device.id,id,{})}_$hash');
           if(evidence?['closed']==true || evidence?['closeAttempted']==true){
+            await _checkoutLink.release();
             recorded=await journal.execute(id:id,deviceId:device.id,operation:operation,payload:business,recoveryOnly:true,
               reconcile:()=>device.reconcileReceipt(id,evidence),
               dispatch:() async=>throw StateError('Recovery cannot print'));
@@ -1900,6 +2385,8 @@ class LocalBridge extends ChangeNotifier {
         );
         if (receiptAdmission['receiptPreflightVersion'] == 1) {
           _verifyReceiptConfiguration(device, draft, receiptAdmission);
+        } else if (draft.claimToken != null) {
+          throw const FormatException('Fidelity QR requires receipt preflight');
         }
         receipt = FiscalReceipt.fromDraft(
           draft,
@@ -2111,6 +2598,7 @@ class LocalBridge extends ChangeNotifier {
             'fiscalReceipt' => device.receipt(receipt!),
             'cashDeposit' || 'cashWithdraw' => device.cashMovement(movement!),
             'xReport' => device.report(closeDay: false),
+            'fiscalMemorySummaryPrint' => device.printFiscalMemorySummary(payload['fromDate'] as String, payload['toDate'] as String),
             'zReport' => device.report(closeDay: true),
             _ => throw ArgumentError('Unsupported operation'),
           },
@@ -2148,8 +2636,50 @@ class LocalBridge extends ChangeNotifier {
       activeCommand = null;
       history = await _journal?.recent() ?? [];
       _changed();
-      unawaited(refresh());
+      if (_salePreparation.contains(operation)) {
+        // These steps never print. The next step checks live hardware itself.
+        unawaited(_publish());
+      } else {
+        unawaited(refresh());
+      }
     }
+  }
+
+  bool _settingsGrantCurrent(
+    Map<String, dynamic> payload,
+    DateTime expiry,
+    Map<String, dynamic>? erpGrant,
+  ) {
+    if (erpGrant != null) return _security!.erpSettingsGrantCurrent(erpGrant);
+    return payload['posId'] is String &&
+        payload['operatorId'] is String &&
+        _security!.settingsGrantCurrent(payload, expiry);
+  }
+
+  Future<bool> _hasPendingSale(CommandJournal journal, String deviceId) async {
+    final settled = await journal.confirmedReceiptIds(deviceId);
+    for (final entry in (await _storage.readAll()).entries.where(
+      (e) => e.key.startsWith('sale_admission_'),
+    )) {
+      final admission = jsonDecode(entry.value);
+      if (admission is! Map || admission['saleId'] is! String) {
+        throw const FormatException('Invalid persisted sale admission');
+      }
+      if (admission['equipmentId'] != null &&
+          admission['equipmentId'] != deviceId) {
+        continue;
+      }
+      if (admission['lifecycleVersion'] == 1 &&
+          SaleLifecycle.restore(
+            Map<String, dynamic>.from(admission),
+          ).abandoned) {
+        continue;
+      }
+      if (!settled.contains(admission['saleId'])) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Map<String, dynamic> _admissionReceipt(Map<String, dynamic> payload) {
@@ -2180,6 +2710,8 @@ class LocalBridge extends ChangeNotifier {
   ) {
     device.validateReceipt(draft);
     if (admission['claimToken'] != draft.claimToken ||
+        admission['claimOrigin'] != draft.claimOrigin ||
+        admission['fidelityVersion'] != draft.fidelityVersion ||
         admission['receiptConfigurationHash'] !=
             _receiptConfigurationHash(device, draft)) {
       throw const FormatException(
@@ -2253,40 +2785,36 @@ class LocalBridge extends ChangeNotifier {
       throw const FormatException('Invalid receipt document mode');
     }
     final sourceLines = payload['lines'] as List;
-    Map<String, double>? vatRates;
-    if (payload['documentMode'] != 'nonfiscal' &&
-        sourceLines.any((line) => line is Map && line['vatRate'] is num)) {
-      vatRates = await device.readVatRates();
-    }
-    String groupFor(num rate) {
-      final matches = vatRates!.entries.where(
-        (entry) => (entry.value - rate).abs() < 0.001,
-      );
-      if (matches.isEmpty) throw ArgumentError('VAT rate absent from ECR');
-      if (requireUniqueVat && matches.length != 1) {
-        throw ArgumentError('Ambiguous VAT rate on ECR');
-      }
-      return matches.first.key;
-    }
+    final groups = payload['documentMode'] == 'nonfiscal'
+        ? const <num, String>{}
+        : await device.receiptVatGroups(
+            sourceLines.whereType<Map>().map((l) => l['vatRate']).whereType<num>().toSet(),
+            requireUniqueVat: requireUniqueVat,
+          );
 
     final lines = sourceLines.map((line) {
       if (line is! Map ||
           line['name'] is! String ||
           line['quantity'] is! String ||
           line['unitPriceMinor'] is! int ||
+          (line.containsKey('originalUnitPriceMinor') && line['originalUnitPriceMinor'] is! int) ||
+          (line.containsKey('discountMinor') && line['discountMinor'] is! int) ||
           line['grossTotalMinor'] is! int ||
           (line['vatGroup'] is! String && line['vatRate'] is! num)) {
         throw ArgumentError('Invalid fiscal line');
       }
       return FiscalLine(
         name: line['name'] as String,
+        customizations: receiptCustomizations(line['customizations']),
         quantityDecimal: line['quantity'] as String,
         unitPriceMinor: line['unitPriceMinor'] as int,
+        originalUnitPriceMinor: line['originalUnitPriceMinor'] as int?,
+        discountMinor: line['discountMinor'] as int?,
         grossTotalMinor: line['grossTotalMinor'] as int,
         vatGroup: payload['documentMode'] == 'nonfiscal'
             ? 'nonfiscal'
             : line['vatRate'] is num
-            ? groupFor(line['vatRate'] as num)
+            ? groups[line['vatRate']]!
             : line['vatGroup'] as String,
       );
     }).toList();
@@ -2300,6 +2828,8 @@ class LocalBridge extends ChangeNotifier {
       ),
       cui: payload['cui'] as String?,
       claimToken: payload['claimToken'] as String?,
+      claimOrigin: payload['claimOrigin'] as String?,
+      fidelityVersion: payload['fidelityVersion'] as int?,
       documentMode: payload['documentMode'] as String? ?? 'fiscal',
       payments: payload['settlementVersion'] == 2
           ? (payload['payments'] as List)
@@ -2316,15 +2846,43 @@ class LocalBridge extends ChangeNotifier {
 
   Future<void> close() async {
     _closed = true;
-    await _scales?.close();
-    await _console?.close();
-    if (reportCompanionError == _errorReporter) reportCompanionError = null;
+    try { await _starting; } catch (_) { /* A partial start still needs cleanup. */ }
+    try { await _stopRuntime(); } finally { await _stopForeground(); }
+  }
+
+  Future<void> _stopRuntime() async {
     _timer?.cancel();
-    _connectivityTimer?.cancel();
     _erpCommandsTimer?.cancel();
+    _connectivityTimer?.cancel();
+    _signageTimer?.cancel();
+    _tickSignage = null;
+    final signage = _signage;
+    _signage = null;
+    await signage?.close().catchError((Object _) {});
+    await _signagePoll;
+    await _commandPoll;
+    await _refreshing;
     await _maintaining;
+    await _publishing;
+    await _displaySync;
+    await _scales?.close();
+    _scales = null;
+    _scaleRestored = false;
+    await _console?.close();
+    _console = null;
+    if (reportCompanionError == _errorReporter) reportCompanionError = null;
     await _server?.close();
+    await _checkoutLink.release();
     _server = null;
+    _erpCommands = null;
+    _displayBundle = null;
+    _diagnostics = null;
+    _security = null;
+    _journal = null;
+    localUrls = [];
+    erpConnected = false;
+    posActive = false;
+    lastPosRequest = lastPublished = null;
   }
 
   Future<void> _write(String key, Map<String, dynamic> value) =>

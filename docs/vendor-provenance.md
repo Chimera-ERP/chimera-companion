@@ -74,11 +74,28 @@ is imported. Swan 2 physical firmware qualification remains pending.
 
 ## Tremol
 
+The Romanian protocol §2.9.14 specifies a paper brief fiscal-memory report by
+inclusive dates (7Bh, two DDMMYY dates and an acknowledgement). The on-screen
+version is §2.10.4 with the host destination. Daily X/Z use 7Ch. The paper
+command and lost acknowledgement are covered by the byte-session fixture.
+
 Source: https://tremol.bg/en/support/zfplab/RO/2601151250
 Romanian protocol version: 2601151250. Downloaded 2026-09-26.
 Bundle SHA-256: `4d89f7068e055c6ecda6b9cc7275bd99cd441ffc0919defc5419ff599d871ffa`.
 
 The FP21 USB test uses the non-fiscal document commands 2Eh/37h/2Fh (sections 2.6.1, 2.6.16 and 2.6.2), and 51h/P for EAN-13 (§2.2.12). Fisco 2.0.0.53, Tremol32 DLL 1.0.0.45, uses subtype 2, declared EAN length 12 and a 100-byte data field. Its driver computes the wire length independently of the human-readable check digit. Earlier on-device attempts with length 13 returned syntax errors. ReadStatus (section 2.2.1) distinguishes a non-fiscal open document by ST2.0 and a fiscal document by ST2.1. In the same response ST0.1 reports a previous power interruption. If the 09h poll indicates ready, all other readiness checks pass and both document bits are clear, the local non-fiscal USB probe reports ready and displays the interruption as information. The USB trial can finish the recorded non-fiscal sample after the operator identifies its last printed line. A capture from vendor ZFPLabServer 1.9.6 confirms standalone CloseNonFiscalReceipt sends frame 02 23 21 2F 32 3D 0A at sequence 21h. A2 denotes a missing customer display and an illegal command. The direct maintenance actions use 2Fh for an open non-fiscal document and the separate no-argument CutPaper command 29h. Both read the live status before acting. The bundle re-downloaded from the supplied RO 2601151250 page matches the recorded SHA-256. Its 230 unique command definitions include PrintBarcode and two QR-related server configuration operations, ReadQRserverAddress and SetQRserverAddress (§§2.11.17 and 2.11.38). It has no command definition to print an arbitrary QR payload. The [Bulgarian Tremol protocol 2608251115](https://tremol.bg/en/support/zfplab/bg/2608251115) §2.2.13 documents 51h/C for a native QR with a resolution digit and variable-length data. The QR-only USB trial sends the captured ZFPLab wire format, resolution 4 and https://chimeraerp.ro in a 200-byte space-padded field. The BG PDF describes variable-length data, and the earlier unpadded trial on the Romanian printer produced no QR. An optical scan must confirm the encoded content if the printer accepts the command. QR support depends on the attached firmware. The [Fisco manual](https://fisco.ro/manual-fisco/) lists text fallback for QR on Tremol. Companion records each symbol response independently.
+
+Companion settings use the Romanian command and readback definitions in §§2.3–2.5 and 2.11. The catalog separates fiscal-memory programming, receipt text and logo slots, operators, payments, printer parameters, PLUs, departments, customers, service contracts and network settings. Clock writes read the timestamp of the most recent fiscal memory block (6Eh option 5, §2.8.7), including programming entries after Z. The protocol reports minutes, so the next valid minute is the earliest time Companion permits. Network writes check the installed module and issue the documented save on the same connection where required. Passwords are supplied for a single command. The operator read checks the requested slot and decodes only the name. The driver skips the four password bytes that follow it. Fiscalization, manufacturing identifiers, reset, SIM activation, firmware unlock and PLU database erasure are outside the settings catalog. [Romanian ZFPLab 2601151250](https://tremol.bg/en/support/zfplab/RO/2601151250)
+
+Logo upload uses the model's monochrome BMP dimensions. FP21 accepts a 576 × 80 image and M20 a 384 × 80 image in Chimera. The generic Romanian manual lists a 9,022-byte bitmap. Its regular one-byte length field does not represent a complete image. A simulated serial peer recorded the vendor Logo Editor writing slot 3 as `02 39 21 4D 33` followed by all 5,822 original FP21 BMP bytes. The device reply in the experiment was a standard matching ACK. The standalone vendor executable had SHA-256 `d94d13fafefc4826e73590a873661f34feb23e2ba6adca1e0673a3830dc038b1`. The golden test compares the stream hash, and tests cover refusal and loss of acknowledgment. Printer acceptance on the target firmware still requires physical verification. [Tremol Logo Editor](https://tremol.bg/en/support/user-software) · [FP21 specification](https://tremol.bg/en/product/tremol-fp21.pdf) · [Romanian M20 operating manual](https://www.dianex.ro/wp-content/uploads/user_manual_tremol_m20-1.pdf)
+
+RO §3.1 requires successive commands to use different message numbers. Companion shares the number across adapter and connection instances for the same LAN, USB or Bluetooth endpoint. ACK diagnostics preserve both hexadecimal status digits from §1.2.1, including codes such as A2. A malformed status pair cannot confirm execution or refusal.
+
+A commissioned Romanian FP21 connected over Bluetooth returned ten 13-byte amounts followed by a semicolon on 6Eh/0 (§2.8.2). Its reply to 73h (§2.8.19) contained widths 10, 4 and 4 and a trailing semicolon. Both data frames matched the requested message number and command and passed checksum validation. Companion accepts these representations, validates all ten monetary fields and retains integer bani. For 7Bh option 8 (§2.10.4), the SDK declares ACK_PLUS. The Romanian Android demo reads a report stream until its end marker. Companion validates the leading ACK and complete framed data, and recognizes a standalone @ at a frame boundary. The official SDK captures in `DEMOS/Java/ZPFDemo/test.txt` and `DEMOS/VB/ZFPDemo/ZFPDemoVB/bin/Debug/test.txt` both end at the first data byte of a nine-byte frame with length 25h, the request sequence, command 00h and marker 40h. RawRead stops at that marker. On a Romanian FP21, Companion observed a complete nine-byte frame after 37 validated lines on 7Bh. For this report the reader also accepts the framed marker after checking the request sequence, command, marker, checksum and LF. The opaque second data byte participates in the checksum. Only this read has a 25-second inactivity timeout and a 70-second total receive budget, with at most 64 KiB buffered. An interrupted or incomplete stream cannot produce a partial report.
+
+On 11 December 2026 a verified Romanian FP21 6Eh/5 reply (§2.8.7) contained three five-byte decimal counters right-aligned with ASCII spaces, the 16-character date and time and a trailing semicolon. A read-only probe recorded character classes only. The previous digit-only parser rejected this frame before programming the clock. The FP21 parser now accepts this padding only in a five-byte field. Signs, other whitespace, internal gaps and invalid dates remain invalid. M20 uses the original unpadded contract.
+
+The commissioned FP21 returned a padded 48-byte footer field on 69h option F (§2.5.11). A 49h option F write (§2.4.8) while the daily report was non-zero returned 03, the non-zero daily register condition in §1.2.1. Readback was unchanged. Do not close the day as part of programming a footer. The positive write at zero daily totals is still pending physical verification.
 
 Portable implementation follows framing, ACK/checksum and commands 20h, 30h,
 31h (specified VAT), 33h (subtotal), 35h, 38h and 71h. No vendor source is copied.
@@ -93,7 +110,16 @@ M20/FP21 firmware compatibility remains a hardware qualification item.
 
 Protocol PDF was read with text extraction. It is not bundled into the app.
 
-2026-10-27 reconciliation reference: RO2601151250 60h (serial), 71h (last receipt)
+RO2601151250 §2.6.16 defines 37h as printed text. FP21 uses the validated 38h
+closure ACK (§2.6.17) and a private Companion checkpoint to avoid printing
+internal identifiers. Section 2.8.16 defines 71h as the four-digit last receipt
+and seven-digit total receipt count. The first field advanced by one across
+consecutive observed FP21 sales. Read the last closed Z separately with 73h
+(§2.8.19) for reconciliation. The original positional reference and wire field
+names are retained for POS compatibility. The local checksum is an integrity
+check on the Companion record. Physical interruption testing is pending.
+
+Legacy reconciliation uses RO2601151250 60h (serial), 71h (last receipt)
 and 7Ch (`J0;N;start;end`, six-digit receipt bounds). The vendor JS demo reads the
 EJ stream through `RawRead(0,"@")`. Our bounded framed-stream parser is independent;
 no Tremol runtime is imported. This readback and the additional receipt text markers

@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -51,7 +53,20 @@ internal object FiscalBluetooth {
     }
 
     private fun <T> bounded(socket: BluetoothSocket, ms: Int, operation: () -> T): T {
-        val deadline = deadlines.schedule({ runCatching { socket.close() } }, ms.toLong(), TimeUnit.MILLISECONDS)
-        try { return operation() } finally { deadline.cancel(false) }
+        val state = AtomicInteger(0) // 0 pending, 1 expired, 2 finished
+        val deadline = deadlines.schedule({
+            if (state.compareAndSet(0, 1)) runCatching { socket.close() }
+        }, ms.toLong(), TimeUnit.MILLISECONDS)
+        try {
+            val result = operation()
+            if (!state.compareAndSet(0, 2)) throw SocketTimeoutException()
+            return result
+        } catch (e: Exception) {
+            if (state.get() == 1) throw SocketTimeoutException()
+            throw e
+        } finally {
+            state.compareAndSet(0, 2)
+            deadline.cancel(false)
+        }
     }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'security/offline_session.dart';
+import 'fiscal_settings_command.dart';
 import 'customer_display_stream.dart';
 import 'console/console_service.dart';
 import 'console/console_stream.dart';
@@ -346,7 +347,21 @@ class CompanionServer {
           return;
         }
         try {
+          if (proof['payload'] is! Map<String, dynamic>) {
+            throw const FormatException('Expected command object');
+          }
           final commandPayload = Map<String, dynamic>.from(proof['payload']);
+          if (fiscalSettingsOperations.contains(proof['operation'])) {
+            if (runAuthorized == null || url.scheme != 'https') {
+              throw const FormatException('Authorized HTTPS dispatch required');
+            }
+            validateFiscalSettingsCommand(proof['operation'], commandPayload);
+            commandPayload['settingsCredential'] = proof['settingsCredential'];
+            commandPayload['settingsPairVersion'] =
+                proof['settingsPairVersion'];
+            commandPayload['posId'] = proof['pos'];
+            commandPayload['operatorId'] = proof['operatorId'];
+          }
           if (proof['operation'] == 'customerDisplay') {
             commandPayload['posId'] = proof['pos'];
           }
@@ -377,6 +392,10 @@ class CompanionServer {
             'operatorLogout',
             'drawerCountStart',
             'drawerCountEnd',
+            'registerAmounts',
+            'fiscalMemorySummary',
+            'fiscalMemorySummaryPrint',
+            'fiscalMemoryStatus',
             'fiscalReceipt',
             'cashDeposit',
             'cashWithdraw',

@@ -10,7 +10,7 @@ bool samePosKey(dynamic a, dynamic b) =>
 /// Validates the original POS login, not a second Companion login. Command
 /// nonce, signature, payload and current pair/operator grants are checked by
 /// OfflineSession. Reuse of this bounded login evidence is intentional.
-int verifyPosOperatorSession({
+({int expiry, String credentialId}) verifyPosOperatorSession({
   required Map<String, dynamic> evidence,
   required Map<String, dynamic> pair,
   required Map<String, dynamic> operator,
@@ -107,9 +107,10 @@ int verifyPosOperatorSession({
       verifyCounter: false,
     );
   }
-  return [
+  final authorizationExpiry = [
     expiry,
     (pair['exp'] as int) * 1000,
     (operator['exp'] as int) * 1000,
   ].reduce((a, b) => a < b ? a : b);
+  return (expiry: authorizationExpiry, credentialId: credentialId);
 }

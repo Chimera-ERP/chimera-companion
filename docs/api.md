@@ -1,5 +1,20 @@
 # Companion local API: v1 dispatch, v2 authorization
 
+## Fidelity receipt QR
+
+The FP21 adapter advertises `receiptClaimQr` and uses receipt preflight version 1.
+The enrolled ERP supplies `fidelity_receipt` with the authorized HTTPS origin, rule
+version and nonfiscal eligibility in the trust response. Missing or mismatched trust,
+unsupported hardware and changed receipt fields fail before a new print can start.
+The signed admission binds `claimOrigin`, `claimToken` and `fidelityVersion`.
+The receipt QR encodes `<origin>/#receipt=<12 alphanumeric characters>`.
+There is no readable token or linear barcode fallback. Ordinary sales without
+Fidelity retain the existing checkout and recovery behavior.
+
+Adapter tests check the FP21 command bytes against the existing QR diagnostic format.
+Qualify the Romanian firmware with a physical scan before enabling the program.
+An acknowledgment alone provides no evidence of optical readability.
+
 ## KDS console (Android USB, physical qualification pending)
 
 Home → **Consolă KDS** → **Caută consola** → select Ulanzi and approve Android USB access.
@@ -201,7 +216,9 @@ positive finite quantities. No customer names, tokens or payment details are sen
 Revision increases per POS; stale revisions are ignored during the running process.
 These replaceable snapshots are not financial journal entries and are never queued
 offline. POS coalesces updates and sends a fresh snapshot every 10 seconds. The
-display clears after 30 seconds without an update, on disable or screen disconnect.
+display clears after 30 seconds without an update, when disabled, or when the
+customer screen disconnects. Disconnecting an unrelated cast or capture display
+preserves the advertisement and current basket on the customer screen.
 
 Since 0.1.24+26, a detected secondary display opens its own welcome screen from
 Activity startup, including the enrollment wizard. It is enabled by default unless
@@ -248,6 +265,9 @@ JavaScript interface, device credentials, customer identity or filesystem access
 mixed HTTP content, external app intents and cross-origin top-level navigation are
 blocked. TLS errors are never ignored. A custom page that errors or takes over
 eight seconds falls back to the packaged page without losing the current basket.
+For the exact verified local bundle URL, the WebView can also confirm that the
+document is interactive or complete. It has up to three seconds to answer this
+check before fallback.
 `customerDisplay.pageState` reports `loading`, `ready` or `fallback`. App switching
 does not rebuild an application-owned display. Physical permission rules remain.
 
@@ -443,16 +463,29 @@ it does not POST another sale. Session/type, amount and merchant reference must
 match. A missing/unavailable session remains unknown. Confirmed/rejected terminal
 results retain the existing signed evidence and persist across restarts.
 
-Tremol RO2601151250 records the serial/Z/receipt counter before opening a new
-receipt, prints three `CHM` text lines encoding the command-ID SHA256, and persists
-the successful close acknowledgement before reading back the receipt identity.
-Recovery reads the individual EJ receipt via 7Ch only when that close checkpoint
-exists. Serial, Z, next receipt number and all three markers must match. Counter
-increments or equal totals alone are never evidence. Lost close ACK, a changed Z,
-another intervening receipt, missing checkpoints/markers or malformed streams stay
-unknown. No receipt, cancellation, payment or report is emitted by recovery.
-The stream is bounded and checksum-validated. Firmware compatibility is **not yet
-physically qualified**; synthetic framing tests are not hardware acceptance.
+The durable command journal records a fiscal receipt before the first write.
+It binds the device, command ID and business payload. A repeat returns the
+stored result or attempts read-only reconciliation. An uncertain sale stays
+under its original ID, including across Companion restarts.
+
+Since 0.1.66, new Tremol FP21 receipts omit the three `CHM` lines. An optional
+customer loyalty code still prints. Companion records the serial, both receipt
+counters (71h) and the last closed Z date, number and RAM reset count (73h)
+before opening the receipt. After a successful, sequence-checked 38h ACK it
+saves a versioned checkpoint in secure storage before reading the final counters.
+The checkpoint key includes the original command and sale fingerprints. Its
+checksum binds the endpoint, acknowledgement sequence, timestamp and prior state.
+Recovery requires this checkpoint, the same serial and Z history, and exactly
+one step in both receipt counters. It reads only 60h, 71h and 73h. A missing
+ACK, unavailable previous Z, mismatched data or an intervening sale leaves
+the result unknown. A total or counter alone cannot confirm a sale.
+
+M20 and existing unversioned FP21 checkpoints use the original electronic
+journal check. The individual 7Ch report must contain all three original
+command-ID SHA-256 fragments and pass identity and framing checks. An
+unrecognized checkpoint profile stays unknown. Recovery cannot print, charge,
+open the drawer or close the day. Physical qualification of interrupted
+receipt recovery is pending.
 
 Datecs MX (including DP-25mx Romania) checkpoints the original serial/slip before close and writes
 four fiscal-text fragments of the command SHA256. Recovery reads device123/1,
@@ -544,7 +577,23 @@ Fiscal Datecs MX framing is fixture-tested, not yet fiscally qualified on the
 physical Romanian unit. Full checkout, refund/reconciliation workflows, iOS and
 ERP user-initiated command screens remain outside this increment.
 
+## FP21 product names and customizations
+
+From Companion 0.1.67 the POS can include an optional `customizations` array on each fiscal line. Each entry contains a `group` and a `value` from the checkout catalog, with up to 10 selections and 120 characters per label. These labels belong to the original signed receipt. Their prices are already part of the allocated product amounts. Leave the field absent on plain lines. A queued receipt keeps its original payload.
+
+The FP21 formats all lines during preflight. In [Tremol RO 2601151250](https://tremol.bg/en/support/zfplab/RO/2601151250) §2.6.5 the 36-byte field in 31h allows 30 bytes for the article and reserves the remainder for the unit. When the label is too long the adapter first compacts a decorative middle-dot separator. It wraps overflow and each selected option into 37h text commands (§2.6.16) directly after the article and before the next sale or subtotal. It uses a conservative 40-byte text width. Unsupported Romanian letters are transcribed for CP1252. Control characters, unsafe separators and other unencodable glyphs fail before payment. The original names stay in the order. A lost text acknowledgement after opening leaves the original command uncertain and must never trigger a second sale.
+
+## FP21 receipt discounts
+
+Starting with 0.1.63, discounted fiscal lines can carry two additional integer amounts in bani. `originalUnitPriceMinor` is the gross unit price before discount. `discountMinor` is the positive reduction for the entire line, already allocated by the POS cart. Both must be present together. The original amount for the quantity less that reduction must equal `grossTotalMinor`. The existing `unitPriceMinor`, total and payments remain the settled values.
+
+Preflight checks the pair and the device field lengths before payment. Sale authorization binds the same lines sent at dispatch. On a Romanian FP21, operation 31h uses the original price and a negative fixed DiscAddV (Tremol RO 2601151250, §2.6.5). For example, two units of 10.00 with a line reduction of 0.66 produce `10.00*2:-0.66` and a tender of 19.34. Existing queued lines without the pair retain their original format.
+
 ## Fiscal register connections
+
+For an FP21 on Bluetooth Classic, Companion reuses a single healthy serial connection for status, sale authorization and fiscal printing. The periodic `fiscalPolicy` check also uses that connection under the command lock and reads the current fiscal day from the register. Operator and VAT checks still run before printing, including after a cashier confirms an external card payment. A failed exchange, uncertain result, equipment change, entry into setup, shutdown or 20 seconds without activity releases the connection. An in-flight command finishes before release. Printed X and Z reports, reconciliation and other standalone operations use their own connection. Losing the connection never triggers an automatic resend.
+
+The local POS waits for the hardware check. Routine heartbeat, equipment registration and trust publication can finish in the background. Startup and explicit refresh still await publication. Signed authorization, the command journal and receipt checkpoints apply throughout checkout.
 
 Android's selected ECR is a LAN address, a USB register identified by its hardware serial, or a paired Bluetooth Classic register. The USB rate is configured on the Android host. For Datecs, automatic selection on USB or Bluetooth uses the MX protocol. Explicit selection of the Romanian ROU profile routes the serial connection through the native Android SDK. Both local transports use the regular fiscal adapters and the same signed status, checkout, reconciliation, drawer and report operations supported by the selected model. USB reattachment can require a new foreground Android grant. Bluetooth connects to the selected paired address. A failed command has no automatic fallback to another transport.
 
@@ -569,7 +618,11 @@ policies do not override verified claims. Model-specific writes stay in adapters
 
 `status.receiptPreflightVersion: 1` and `saleAdmissionLifecycleVersion: 1` are required for new card collection. POS includes the complete `receiptJson` and requested `receiptPreflightVersion: 1` in `saleAuthorize`, including a receipt claim token when configured. Companion validates the draft against the detected register and signs its configuration fingerprint. On the first `salePaymentStart`, send the original `receiptJson` again. Companion checks the sale identity, reads the register and verifies the fingerprint before issuing payment authorization. Printing still requires actual payment evidence.
 
-Tremol M20/FP21 use the configured VAT slots. Romanian Datecs MX uses read-only command 50. The legacy Romanian Datecs SDK reads enabled VAT slots with command 83. An absent or ambiguous rate, unsupported tender or unrepresentable line prevents admission. Old cash callers can keep the existing wire format. A still-unpaid versioned admission can be validated under its original sale ID. A possibly dispatched payment continues through recovery under its original command ID and journal. Version 1 stores intent before returning proof. An integrated terminal requires both `saleAuthorization` and
+Tremol M20/FP21 use the configured VAT slots. Romanian Datecs MX uses read-only command 50. The legacy Romanian Datecs SDK reads enabled VAT slots with command 83. An absent or unresolved rate, unsupported tender or unrepresentable line prevents admission. For a strict 0% FP21 request with all four programmable slots A–D at zero, Companion reads the owner registration and department 1 before admission. Only a nonregistered owner with a number and a programmed department class in A–D resolves the tie. Exempt E is never the tie-breaker. No register settings are written.
+
+On FP21, a confirmed fiscal receipt with a positive cash component (including split tender) or an acknowledged cash deposit or withdrawal requests one drawer pulse only when automatic opening is disabled in ST4.4. No pulse follows card-only sales, nonfiscal slips, failed or uncertain commands, or journal recovery. A lost drawer confirmation adds a warning to the successful result. Never repeat a sale or cash operation to reopen the drawer.
+
+Old cash callers can keep the existing wire format. A still-unpaid versioned admission can be validated under its original sale ID. A possibly dispatched payment continues through recovery under its original command ID and journal. Version 1 stores intent before returning proof. An integrated terminal requires both `saleAuthorization` and
 `paymentAuthorization`; the original ECR signature binds sale, actor/POS,
 amount/currency, fiscal facts, terminal and original payment command. Payment
 session IDs must be UUIDs for Viva; persist them before dispatch and never replace
@@ -728,3 +781,63 @@ acceptance have not been qualified. No APK publication follows from these tests.
 or production checkout API. Hardware is real even in development. Raw commands
 are not a shortcut around operator authorization, signed envelopes, serialization
 or unknown-result handling. POS business screens use vendor-neutral operations.
+## Samsung MagicINFO S4 signage
+
+The enrolled Android Companion runs the S4 receiver and publisher in its existing foreground service. The ERP assigns the service a location, a LAN listening address and an explicit set of screens. Each screen has a LAN IP, a wired MAC address and its MagicINFO identity. The authenticated display binding can include an integer `mdcId` from 0 to 224. If omitted, Companion addresses ID 0. Readiness and publication require both MDC identity replies to match that address. The optional `layoutOrientation` field defaults to `landscape`. A `portrait` binding and matching publication produce a 1080×1920 native canvas and Web element. Landscape uses 1920×1080. Both fill the schedule frame. Several screens can use the same Companion. Configuration and publication use the Companion's authenticated HTTPS connection to its ERP.
+
+An enrolled operator can choose **Mai multe → Configurare → Doar afișaj digital** when another Companion already serves the POS on the same tablet. The Android service uses the assigned signage port and the existing enrollment. It leaves TCP 8765, the customer display and fiscal equipment to the POS service. The operator can switch back to the saved equipment profile from the same configuration screen. Standard mode supports both the POS and the assigned signage screens.
+
+The display sends its Samsung bootstrap report to `POST /MagicInfo/WSRMService` at the assigned LAN address and port. Companion forwards it to the location's HTTPS receiver. The operator verifies the TV and approves it in **Add display → Samsung MagicINFO**. The first publication requires an explicit confirmation to replace the current MagicINFO program and the operator PIN. The ERP supplies the configured player URL, and Companion verifies the physical screen before sending the four project files. Use the pairing code shown by TomorrowOS to finish the wizard.
+
+The persistent S4 project sets the Web widget refresh to `0` and `00:00:00`. TomorrowOS receives playlist updates inside the running player. An existing panel needs an approved project republication once to adopt a changed S4 template. Subsequent playlist edits keep that installed project. Companion derives project IDs from the layout and schedule templates, player URL and orientation. Repeating an identical publication preserves those IDs.
+
+Companion reports readiness for each commissioned screen. A file acknowledgement proves delivery. A TomorrowOS pairing or playback observation establishes the next step on the TV. If a transfer is interrupted, Companion records the outcome and retries reporting it to the ERP. The app-private journal retains request IDs and outcomes. A repeated request ID never sends the project again.
+
+## Tremol register readings and period reports
+
+`fiscalMemorySummaryPrint` is an optional paper-report capability of the Romanian
+FP21 and M20. It takes `fromDate`, `toDate` and `confirmPrint: true` over the
+signed POS channel with the operator report grant. The register prints its brief
+fiscal-memory report for both endpoints and the days between them. The journal
+binds the dates, device, POS and operator to the command ID. After a lost reply,
+`recoveryOnly` checks that journal entry without sending another print command.
+
+A Romanian Tremol adapter advertises `registerAmounts`, `fiscalMemorySummary` and `fiscalMemoryStatus` in the optional `ecr.reportCapabilities` field of its heartbeat and signed status. These operations require a signed POS command, the matching pair and operator grants, current operator authentication and an assigned register. Results use the ordinary signed command envelope.
+
+Rejected reads can include a stable `tremol_report_*` reason for a device refusal, NAK, occupied or unavailable printer, authentication, Android permission, timeout, transport failure, invalid frame, or unrecognized report fields. The operator message for a device refusal includes its two validated hexadecimal status digits. Local `[TremolReport]` diagnostics identify the transport, command, frame structure, field lengths and stream boundary without recording payment balances, fiscal document text, identifiers or credentials.
+
+- `registerAmounts` takes an empty payload. Its result has `registerAmounts.currency` (RON), ten integer balances in bani under `amountsMinor`, and the configured `cashSlot`, `cardSlot`, `cashMinor` and `cardMinor`. These are balances recorded by the register. A drawer count in progress rejects this read with `reasonCode: drawer_count_active`.
+- `fiscalMemoryStatus` takes an empty payload. Its result has `lastZNumber`, `lastZDate` (YYYY-MM-DD) and `freeZReportRecords`. Commands 73h and 74h (§§2.8.19–20) read the latest closed Z and remaining Z-report record capacity. Both replies must validate. An unavailable last Z or capacity rejects the read.
+- `fiscalMemorySummary` takes inclusive civil dates `fromDate` and `toDate` as YYYY-MM-DD in 2000–2099. Its result repeats both dates under `fiscalMemorySummary` and supplies the register-formatted brief fiscal memory report in `reportText`. Display its line breaks and spacing. A failed, empty or incomplete response yields a rejected read.
+
+The Romanian protocol specifies 6Eh option 0 for on-hand balances (§2.8.2) and 7Bh with the mandatory PC destination 8 for the brief report (§2.10.4). The brief report supplies formatted text. There is no specified schema for extracting totals from its printed layout. [Tremol Romanian protocol 2601151250](https://tremol.bg/en/support/zfplab/RO/2601151250)
+
+## Fiscal register settings
+
+A Tremol register publishes the three operation names in the optional `ecr.settingsCapabilities` array of its heartbeat and signed status. Use the paired HTTPS command route and the signed response envelope described above. The ERP-signed pair and operator grants must both include the requested operation. The active operator credential, POS identity, location, Companion and local equipment assignment must match. Writes require an operator grant issued within the preceding 120 seconds, including time spent waiting for dispatch.
+
+| Operation | Exact signed payload | Successful result fields |
+| --- | --- | --- |
+| `fiscalSettingsCatalog` | `{}` | `settingsCatalog`, an array of descriptors for the configured model |
+| `fiscalSettingsRead` | `{settingId, selector}` | `settingValues`, an object with the readable fields |
+| `fiscalSettingsWrite` | `{settingId, selector, values, confirmed: true}` | `outcome: "succeeded"` |
+
+Send an empty selector object for settings without a selector. Use each descriptor's `canRead`, `canWrite`, selectors and fields when presenting the form. Passwords are write-only. The response signature binds the original payload hash, command ID, operation, POS and operator.
+
+The Companion serializes settings operations with checkout. A drawer count, pending sale admission (including after restart) or unresolved receipt or cash movement blocks a write. The register adapter also checks the physical register state and command-specific prerequisites. A write command has one durable outcome keyed to the original device, operator, POS and payload. An identical signed command can retrieve that outcome after a lost response. Changing the payload or actor conflicts. An uncertain result requires reconciliation on the register before another explicit action. Register values and passwords stay out of command history. Reading the catalog or a setting never programs the register.
+
+For a clock change, Companion requires a zero daily report and checks the requested local time against the latest fiscal memory entry. The first permitted minute is the minute after that entry. The local journal distinguishes an unreadable counter response, a time inside the protected interval and a verified register refusal. It records no counter values. A missing acknowledgement after sending the time still gives an unknown outcome. Reconcile it by reading the clock before taking any further action.
+
+FP21 footer reads can also return `lineWidth` in the setting values. The register supplies a padded CP1252 field in 69h. Companion measures it before trimming the returned display text. A footer write reads the selected line again in the same session and pads the validated text to that field size. Only trailing spaces can be removed. Unpadded short replies retain the existing model default. A verified rejection can put the two-digit device code in the command journal without any footer text. An uncertain reply after transmission still requires a readback before another change.
+
+### Remote ERP settings
+
+Build 55 advertises `ecr.erpSettingsVersion: 1` for the configured, reachable Tremol register. The authenticated Companion requests remote settings work by including `erpSettingsVersion: 1` in its normal management pull. The ERP dispatches a settings request once, with the same three operation names and payloads listed above. A settings ticket is an ERP-signed grant for this Companion, its enrolled key, organization, location, requesting manager, command ID, operation, canonical payload hash, equipment UUID, assignment version, Tremol model and transport endpoint. Its lifetime is at most 120 seconds. Companion checks expiry and the local equipment roster and configured register model again in the command queue. USB identity verification continues to use the registered serial binding. LAN assignment uses the registered host and port.
+
+Writes share the POS equipment queue, drawer-count and pending-sale guards, physical register readiness checks and private write journal. A repeated ID with the original manager, equipment version and settings payload returns the recorded outcome. `dispatch: false` never authorizes hardware access.
+
+Companion signs the exact JSON string containing `commandId`, `operation`, `equipmentId`, `outcome` and the successful catalog or read values where applicable. It sends `{message, signature}` to `POST /api/devices/companion/management/fiscal-settings/result`. An interrupted submission can retry the same signed acknowledgement from memory for up to two minutes. A missing result remains uncertain after restart. Read values, setting inputs and passwords stay out of the management history and diagnostics. The original signed POS authorization path continues to require a paired POS and an authenticated operator. The separately enabled ERP service diagnostic accepts only parameterless Tremol status (20h) and firmware version (21h) reads. The on-device service console uses its existing local controls.
+
+### Cash and card on one Tremol receipt
+
+Build 64 advertises `cashCard` for Tremol. It accepts settlement version 2 with exactly two positive amounts in bani on a fiscal receipt. The card entry comes first, cash second, with card as the primary method. The signed facts cover both components and the total. The admitted terminal amount and the external confirmation must equal the card portion. The adapter checks the whole subtotal, sends the two configured tender codes and closes the receipt once. No other adapter is enabled by this change. A missing hardware reply stays uncertain and must be reconciled from the original journal.

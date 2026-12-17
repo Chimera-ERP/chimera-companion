@@ -12,7 +12,19 @@ import io.flutter.plugin.common.MethodChannel
 class CompanionApplication : Application() {
     private val hardwareWorker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    val customerDisplay by lazy { CustomerDisplay(this) }
+    private val pendingStarts = mutableSetOf<MethodChannel.Result>()
+
+    fun foregroundResult(promoted: Boolean) {
+        val pending = pendingStarts.toList()
+        pendingStarts.clear()
+        for (request in pending) {
+            if (promoted) request.success(true)
+            else request.error("SERVICE_UNAVAILABLE", "Serviciul de fundal nu a pornit", null)
+        }
+    }
+
+    private val displayDelegate = lazy { CustomerDisplay(this) }
+    val customerDisplay by displayDelegate
     val engine: FlutterEngine by lazy {
         FlutterEngine(this).also {
             ConsoleUsb(this, it.dartExecutor.binaryMessenger)
@@ -57,9 +69,19 @@ class CompanionApplication : Application() {
                     when (call.method) {
                         "start" -> {
                             try {
-                                CompanionBootReceiver.startByUser(this)
-                                result.success(true)
-                            } catch (_: Exception) { result.error("SERVICE_UNAVAILABLE", "Serviciul de fundal nu a pornit", null) }
+                                val signageOnly = call.argument<Boolean>("signageOnly") == true
+                                pendingStarts.add(result)
+                                CompanionBootReceiver.startByUser(this, signageOnly)
+                                if (signageOnly && displayDelegate.isInitialized()) customerDisplay.clear()
+                                mainHandler.postDelayed({
+                                    if (pendingStarts.remove(result)) {
+                                        result.error("SERVICE_UNAVAILABLE", "Serviciul de fundal nu a confirmat pornirea", null)
+                                    }
+                                }, 10000)
+                            } catch (_: Exception) {
+                                pendingStarts.remove(result)
+                                result.error("SERVICE_UNAVAILABLE", "Serviciul de fundal nu a pornit", null)
+                            }
                         }
                         "stop" -> {
                             try { CompanionBootReceiver.stopByUser(this); result.success(true) }

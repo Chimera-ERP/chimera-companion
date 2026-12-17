@@ -10,15 +10,33 @@ abstract interface class ByteSession {
   Future<void> close();
 }
 
+/// Supports the manufacturer's long BMP transfer on the same connection.
+/// A prefix has no reply; only the final segment completes the exchange.
+abstract interface class FiscalStreamSession implements ByteSession {
+  Future<void> writePrefix(List<int> bytes);
+}
+
+/// Long PC-storage report: one request, a progress-based idle deadline and
+/// a hard overall deadline below the POS request timeout.
+abstract interface class ReportByteSession implements ByteSession {
+  static const idle = Duration(seconds: 25);
+  static const total = Duration(seconds: 70);
+  Future<List<int>> exchangeReport(
+    List<int> request,
+    int? Function(List<int>) frameLength,
+  );
+}
+
 typedef SessionFactory = Future<ByteSession> Function(FiscalEndpoint endpoint);
 
 /// One command in flight, bounded buffering and no automatic retry. The caller
 /// treats any lost response after dispatch as an unknown hardware outcome.
-class TcpByteSession implements ByteSession {
+class TcpByteSession implements FiscalStreamSession, ReportByteSession {
   TcpByteSession._(this._socket, this._replyTimeout) {
     _subscription = _socket.listen(
       (bytes) {
         _buffer.addAll(bytes);
+        if (bytes.isNotEmpty) _reportProgress?.call();
         if (_buffer.length > 65536) {
           _fail(const FormatException('Hardware response too large'));
           return;
@@ -36,6 +54,7 @@ class TcpByteSession implements ByteSession {
   Completer<List<int>>? _pending;
   int? Function(List<int>)? _length;
   Object? _failure;
+  void Function()? _reportProgress;
   static Future<ByteSession> connect(LanEndpoint endpoint) async =>
       connectWithTimeouts(endpoint);
 
@@ -75,9 +94,30 @@ class TcpByteSession implements ByteSession {
   }
 
   @override
+  Future<void> writePrefix(List<int> bytes) async {
+    if (_pending != null || _failure != null || _buffer.isNotEmpty) {
+      throw StateError('Hardware connection unavailable for streaming.');
+    }
+    _socket.add(bytes);
+    await _socket.flush().timeout(_replyTimeout);
+  }
+
+  @override
   Future<List<int>> exchange(
     List<int> request,
     int? Function(List<int>) frameLength,
+  ) => _exchange(request, frameLength, false);
+
+  @override
+  Future<List<int>> exchangeReport(
+    List<int> request,
+    int? Function(List<int>) frameLength,
+  ) => _exchange(request, frameLength, true);
+
+  Future<List<int>> _exchange(
+    List<int> request,
+    int? Function(List<int>) frameLength,
+    bool report,
   ) async {
     if (_pending != null) {
       throw StateError('Hardware command already in flight');
@@ -88,16 +128,31 @@ class TcpByteSession implements ByteSession {
     }
     _length = frameLength;
     _pending = Completer<List<int>>();
+    Timer? idleTimer;
+    if (report) {
+      _reportProgress = () {
+        idleTimer?.cancel();
+        idleTimer = Timer(
+          ReportByteSession.idle,
+          () => _fail(TimeoutException('Report idle deadline')),
+        );
+      };
+      _reportProgress!();
+    }
     try {
       _socket.add(request);
       // Waiting for the response also handles write errors, avoiding unobserved
       // response-future errors when a connection is lost during dispatch.
-      return await _pending!.future.timeout(_replyTimeout);
+      return await _pending!.future.timeout(
+        report ? ReportByteSession.total : _replyTimeout,
+      );
     } catch (error) {
       _failure = error;
       _socket.destroy();
       rethrow;
     } finally {
+      idleTimer?.cancel();
+      _reportProgress = null;
       _pending = null;
       _length = null;
     }

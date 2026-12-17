@@ -1,0 +1,288 @@
+<Content datalinkTemplate="false" id="{{LAYOUT_ID}}" packaged="false" version="3.000">
+  <PlayerType>SPLAYER</PlayerType>
+  <PlayerTypeVersion>4.0</PlayerTypeVersion>
+  <FileID>{{FILE_ID}}</FileID>
+  <Name type="String">
+    <KeyFrame time="0">
+      <![CDATA[blank]]>
+    </KeyFrame>
+  </Name>
+  <DisplayWidth type="Number">
+    <KeyFrame time="0">{{WIDTH}}</KeyFrame>
+  </DisplayWidth>
+  <DisplayHeight type="Number">
+    <KeyFrame time="0">{{HEIGHT}}</KeyFrame>
+  </DisplayHeight>
+  <DisplayPolicy type="List">
+    <KeyFrame time="0">2</KeyFrame>
+  </DisplayPolicy>
+  <BGMusicFilePath type="File">
+    <KeyFrame time="0">
+      
+    </KeyFrame>
+  </BGMusicFilePath>
+  <EventItems/>
+  <Page index="0" type="Global">
+    <Name type="String">
+      <KeyFrame time="0">
+        <![CDATA[Page for Global Elements]]>
+      </KeyFrame>
+    </Name>
+    <BGColor type="Color">
+      <KeyFrame time="0">255;255;255</KeyFrame>
+    </BGColor>
+    <MotionPathPoints type="String">
+      <KeyFrame time="0">
+        
+      </KeyFrame>
+    </MotionPathPoints>
+    <BGImageFilePath type="File">
+      <KeyFrame time="0">
+        
+      </KeyFrame>
+    </BGImageFilePath>
+    <BGRatio type="List">
+      <KeyFrame time="0">1</KeyFrame>
+    </BGRatio>
+    <OrginalWidth type="Number">
+      <KeyFrame time="0">0</KeyFrame>
+    </OrginalWidth>
+    <OriginalHeight type="Number">
+      <KeyFrame time="0">0</KeyFrame>
+    </OriginalHeight>
+    <DataLinkClearAtFirstItem type="Boolean">
+      <KeyFrame time="0">False</KeyFrame>
+    </DataLinkClearAtFirstItem>
+    <DataLinkPageSync type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </DataLinkPageSync>
+    <IsVisible type="Boolean">
+      <KeyFrame time="0">True</KeyFrame>
+    </IsVisible>
+    <DurationPolicy type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </DurationPolicy>
+    <Duration type="Time">
+      <KeyFrame time="0">00:01:00.00</KeyFrame>
+    </Duration>
+    <InterpolationType type="List">
+      <KeyFrame time="0">1</KeyFrame>
+    </InterpolationType>
+    <EventEnable type="Boolean">
+      <KeyFrame time="0">True</KeyFrame>
+    </EventEnable>
+    <EffectInName type="List">
+      <KeyFrame time="0"/>
+    </EffectInName>
+    <EffectInDuration type="Time">
+      <KeyFrame time="0">00:00:00.00</KeyFrame>
+    </EffectInDuration>
+    <EffectInDirection type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </EffectInDirection>
+    <EffectInRepeatPolicy type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </EffectInRepeatPolicy>
+    <EffectInRepeatPeriod type="Time">
+      <KeyFrame time="0">00:00:00.00</KeyFrame>
+    </EffectInRepeatPeriod>
+    <EffectInRepeatCount type="Number">
+      <KeyFrame time="0">1</KeyFrame>
+    </EffectInRepeatCount>
+    <EventItems/>
+  </Page>
+  <Page index="1" type="Local">
+    <Name type="String">
+      <KeyFrame time="0">
+        <![CDATA[Page1]]>
+      </KeyFrame>
+    </Name>
+    <BGColor type="Color">
+      <KeyFrame time="0">255;255;255</KeyFrame>
+    </BGColor>
+    <MotionPathPoints type="String">
+      <KeyFrame time="0">
+        
+      </KeyFrame>
+    </MotionPathPoints>
+    <BGImageFilePath type="File">
+      <KeyFrame time="0">
+        
+      </KeyFrame>
+    </BGImageFilePath>
+    <BGRatio type="List">
+      <KeyFrame time="0">1</KeyFrame>
+    </BGRatio>
+    <OrginalWidth type="Number">
+      <KeyFrame time="0">0</KeyFrame>
+    </OrginalWidth>
+    <OriginalHeight type="Number">
+      <KeyFrame time="0">0</KeyFrame>
+    </OriginalHeight>
+    <DataLinkClearAtFirstItem type="Boolean">
+      <KeyFrame time="0">False</KeyFrame>
+    </DataLinkClearAtFirstItem>
+    <DataLinkPageSync type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </DataLinkPageSync>
+    <IsVisible type="Boolean">
+      <KeyFrame time="0">True</KeyFrame>
+    </IsVisible>
+    <DurationPolicy type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </DurationPolicy>
+    <Duration type="Time">
+      <KeyFrame time="0">23:59:59.00</KeyFrame>
+    </Duration>
+    <InterpolationType type="List">
+      <KeyFrame time="0">1</KeyFrame>
+    </InterpolationType>
+    <EventEnable type="Boolean">
+      <KeyFrame time="0">True</KeyFrame>
+    </EventEnable>
+    <EffectInName type="List">
+      <KeyFrame time="0">
+        
+      </KeyFrame>
+    </EffectInName>
+    <EffectInDuration type="Time">
+      <KeyFrame time="0">00:00:00.00</KeyFrame>
+    </EffectInDuration>
+    <EffectInDirection type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </EffectInDirection>
+    <EffectInRepeatPolicy type="List">
+      <KeyFrame time="0">0</KeyFrame>
+    </EffectInRepeatPolicy>
+    <EffectInRepeatPeriod type="Time">
+      <KeyFrame time="0">00:00:00.00</KeyFrame>
+    </EffectInRepeatPeriod>
+    <EffectInRepeatCount type="Number">
+      <KeyFrame time="0">1</KeyFrame>
+    </EffectInRepeatCount>
+    <EventItems/>
+    <Element type="Web" typeid="909736CD-5688-49D5-89B0-1DEB6E65962D">
+      <Name type="String">
+        <KeyFrame time="0"><![CDATA[Chimera Player]]></KeyFrame>
+      </Name>
+      <WebURL type="String">
+        <KeyFrame time="0"><![CDATA[{{PLAYER_URL}}]]></KeyFrame>
+      </WebURL>
+      <MotionPathPoints type="String">
+        <KeyFrame time="0">
+          
+        </KeyFrame>
+      </MotionPathPoints>
+      <WebAuthorizationID type="String">
+        <KeyFrame time="0">
+          
+        </KeyFrame>
+      </WebAuthorizationID>
+      <Layer type="Number">
+        <KeyFrame time="0">0</KeyFrame>
+      </Layer>
+      <PinnedPointNameList type="MultilineString">
+        <KeyFrame time="0">
+          
+        </KeyFrame>
+      </PinnedPointNameList>
+      <GlobalElement type="Boolean">
+        <KeyFrame time="0">False</KeyFrame>
+      </GlobalElement>
+      <PositionX type="RealNumber">
+        <KeyFrame time="0">0</KeyFrame>
+      </PositionX>
+      <PositionY type="RealNumber">
+        <KeyFrame time="0">0</KeyFrame>
+      </PositionY>
+      <Width type="RealNumber">
+        <KeyFrame time="0">{{WIDTH}}</KeyFrame>
+      </Width>
+      <Height type="RealNumber">
+        <KeyFrame time="0">{{HEIGHT}}</KeyFrame>
+      </Height>
+      <FilePath type="File">
+        <KeyFrame time="0">
+          <![CDATA[img/img_widget_default_web_l.png]]>
+        </KeyFrame>
+      </FilePath>
+      <WebOutputMode type="List">
+        <KeyFrame time="0">0</KeyFrame>
+      </WebOutputMode>
+      <WebRefresh type="Number">
+        <KeyFrame time="0">0</KeyFrame>
+      </WebRefresh>
+      <WebRefreshNew type="Time">
+        <KeyFrame time="0">00:00:00</KeyFrame>
+      </WebRefreshNew>
+      <WebInputEnable type="Boolean">
+        <KeyFrame time="0">False</KeyFrame>
+      </WebInputEnable>
+      <WebScrollShow type="Boolean">
+        <KeyFrame time="0">False</KeyFrame>
+      </WebScrollShow>
+      <WebVScrollPos type="Number">
+        <KeyFrame time="0">0</KeyFrame>
+      </WebVScrollPos>
+      <WebHScrollPos type="Number">
+        <KeyFrame time="0">0</KeyFrame>
+      </WebHScrollPos>
+      <WebAuthorizationPassWd type="String">
+        <KeyFrame time="0">
+          
+        </KeyFrame>
+      </WebAuthorizationPassWd>
+      <IsVisible type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </IsVisible>
+      <GlobalDisplayPriority type="List">
+        <KeyFrame time="0">0</KeyFrame>
+      </GlobalDisplayPriority>
+      <WindowMode type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </WindowMode>
+      <GlobalPlayPolicy type="List">
+        <KeyFrame time="0">0</KeyFrame>
+      </GlobalPlayPolicy>
+      <DurationPolicy type="List">
+        <KeyFrame time="0">3</KeyFrame>
+      </DurationPolicy>
+      <Start type="Time">
+        <KeyFrame time="0">00:00:00</KeyFrame>
+      </Start>
+      <Duration type="Time">
+        <KeyFrame time="0">23:59:59.00</KeyFrame>
+      </Duration>
+      <RepeatPeriod type="Time">
+        <KeyFrame time="0">23:59:59</KeyFrame>
+      </RepeatPeriod>
+      <RepeatEnd type="Time">
+        <KeyFrame time="0">23:59:59.00</KeyFrame>
+      </RepeatEnd>
+      <InterpolationType type="List">
+        <KeyFrame time="0">1</KeyFrame>
+      </InterpolationType>
+      <EventEnable type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </EventEnable>
+      <AuthorAreaFix type="Boolean">
+        <KeyFrame time="0">False</KeyFrame>
+      </AuthorAreaFix>
+      <DesignCanvasVisible type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </DesignCanvasVisible>
+      <EventItem/>
+      <IsMutable type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </IsMutable>
+      <IsRemove type="Boolean">
+        <KeyFrame time="0">True</KeyFrame>
+      </IsRemove>
+    </Element>
+  </Page>
+  <FileItems>
+    <FileItem FileID="4ac484cb-e045-4302-9523-be67d6f26e13" FileHashValue="34b86c30-b1be-4736-8ce8-528ca200c717" FileSize="22608">
+      <![CDATA[img/img_widget_default_web_l.png]]>
+    </FileItem>
+  </FileItems>
+</Content>

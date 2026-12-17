@@ -5,6 +5,15 @@ import 'package:chimera_companion/hardware/command_journal.dart';
 import 'package:chimera_companion/hardware/contracts.dart';
 
 void main() {
+  test('a printed period retains its identity during recovery and binds the range, register and cashier', () {
+    const operation = 'fiscalMemorySummaryPrint';
+    final payload = {'fromDate':'2026-03-01','toDate':'2026-03-31','confirmPrint':true,'operatorId':'alice','posId':'pos'};
+    final original = CommandJournal.fingerprint('fp', operation, payload);
+    expect(CommandJournal.fingerprint('fp', operation, {...payload,'recoveryOnly':true,'operatorName':'Alice'}), original);
+    expect(CommandJournal.fingerprint('fp', operation, {...payload,'toDate':'2026-04-01'}), isNot(original));
+    expect(CommandJournal.fingerprint('fp', operation, {...payload,'operatorId':'bob'}), isNot(original));
+    expect(CommandJournal.fingerprint('other', operation, payload), isNot(original));
+  });
   late Directory dir;
   late File file;
   setUp(() async {

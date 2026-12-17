@@ -50,7 +50,9 @@ To verify an APK's GitHub provenance:
 gh attestation verify companion-0.1.44.apk --repo Chimera-ERP/chimera-companion
 ```
 
-Release assets include the APK, `companion-update.json`, `SHA256SUMS` and its
+The [stable Android installer](https://github.com/Chimera-ERP/chimera-companion/releases/latest/download/companion.apk) used by all POS sites is a byte-for-byte copy of the signed versioned APK. Keep it in every stable release.
+
+Release assets include the versioned APK, `companion-update.json`, `SHA256SUMS` and its
 Sigstore verification bundle. The manifest points to a version-specific asset;
 Companion bounds redirects to GitHub's release CDN, verifies bytes and preserves
 the existing native package/version/signing checks before Android installation.
@@ -71,6 +73,12 @@ for POS visibility. Android keeps the local API running with a foreground servic
 After a successful configured start, Android resumes it after boot/unlock and APK
 updates (0.1.30+32). The customer display restores its cached publication offline;
 the main activity does not need to open and no fiscal/payment command is replayed.
+
+On Android, **Chimera Companion** uses a dark Chimera mark on a white tile.
+The installed POS uses the inverse colors. When the scheduled ERP command poll
+coincides with a status read, concurrent polls share one wait for that read.
+The bridge checks availability again before pulling commands. Opening setup,
+starting a local operation or stopping the service still blocks the pull.
 
 Fiscal/payment APIs use minor-unit amounts and durable, payload-bound command IDs.
 Unknown outcomes are never blindly resent. Production checkout orchestration,

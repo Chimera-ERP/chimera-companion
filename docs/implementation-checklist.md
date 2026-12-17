@@ -1,5 +1,11 @@
 # Chimera Companion — implementation status
 
+## Global Android channel · 0.1.67+72
+
+- [x] FP21 long product names and per-drink customization lines. Reproduced the 31-byte error, checked the Romanian vendor protocol and verified simulated commands, preserved totals, split lines, unknown results and recovery. No fiscal operation on physical hardware for this build.
+- [x] Includes the earlier serial/Bluetooth checkout, signed settings, recovery, cash drawer and customer display changes from the hardware trials. Customer-specific records stay outside the public release.
+- [ ] Verify the signed universal APK, versioned manifest and stable installer after publication. Check paper layout on a physical FP21 separately.
+
 For the current POS integration and iMin hardware acceptance, use the [cross-repository fiscal checklist](https://github.com/Chimera-ERP/chimera/blob/main/docs/companion-production-checklist.md#android-usb-and-bluetooth-checkout-2026-11-20). The dated trial below records the earlier diagnostic app.
 
 ## Activa FP21 USB trial — 2026-11-19

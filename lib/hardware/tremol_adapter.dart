@@ -9,6 +9,9 @@ import 'fiscal_byte_session.dart';
 import 'fp21_test_receipt.dart';
 import 'text_encoding.dart';
 import 'tremol_protocol.dart';
+import 'tremol_receipt.dart';
+import 'tremol_report_diagnostics.dart';
+import 'tremol_settings.dart';
 import 'command_journal.dart';
 import 'operator_change.dart';
 import 'package:crypto/crypto.dart';
@@ -44,17 +47,18 @@ class _TremolCommandRefused extends StateError {
 }
 
 // The ZFPLab wire serializer fills its 200-byte QR data field with spaces.
-final _fp21QrPayload = 'C;4;${fp21TestReceiptQrUrl.padRight(200)}';
+String _fp21Qr(String url) => 'C;4;${url.padRight(200)}';
+final _fp21QrPayload = _fp21Qr(fp21TestReceiptQrUrl);
 
 class _TremolWire {
-  _TremolWire(this.model, this.tcpPassword, [this.serialKey]);
-  final String? serialKey;
+  _TremolWire(this.model, this.tcpPassword, [this.endpointKey]);
+  final String? endpointKey;
   final FiscalModel model;
   final String tcpPassword;
 
   int _sequence = 0x20;
   int _nextSequence() {
-    if (serialKey != null) return TremolProtocol.nextSerialSequence(serialKey!);
+    if (endpointKey != null) return TremolProtocol.nextEndpointSequence(endpointKey!);
     final value = _sequence;
     _sequence = _sequence == 0x9f ? 0x20 : _sequence + 1;
     return value;
@@ -64,12 +68,19 @@ class _TremolWire {
   Future<void> _waitReady(ByteSession session) async {
     final deadline = DateTime.now().add(const Duration(seconds: 30));
     var authenticated = false;
+    final trace = TremolReportTrace.current;
     while (true) {
       var status = (await session.exchange([9], _singleByte)).single;
       if ((status & 2) != 0 && [0x40, 0x50].contains(status & 0xf0)) {
+        if (trace != null) throw TremolReportFailure.notReady;
         throw const TremolPaperRequired();
       }
+      if (trace != null) {
+        trace.log('poll=${status.toRadixString(16)}');
+        if (status == 0x60) throw TremolReportFailure.busy;
+      }
       if (status == 0x50 && tcpPassword.isEmpty) {
+        if (trace != null) throw TremolReportFailure.password;
         throw const TremolLanPasswordRequired();
       }
       if (status == 0x50 &&
@@ -83,20 +94,24 @@ class _TremolWire {
         ], _singleByte)).single;
       }
       if ((status & 2) != 0 && [0x40, 0x50].contains(status & 0xf0)) {
+        if (trace != null) throw TremolReportFailure.notReady;
         throw const TremolPaperRequired();
       }
+      if (trace != null && (status == 0x50 || status == 0x70)) throw TremolReportFailure.password;
       if (status == 0x50) {
         throw const TremolLanPasswordRequired(rejected: true);
       }
       if ((status & 0xf0) != 0x40 ||
           (status & 6) != 0 ||
           (model != FiscalModel.tremolM20 && (status & 8) != 0)) {
+        if (trace != null) throw TremolReportFailure.notReady;
         throw StateError(
           'Tremol connection/printer status: ${status.toRadixString(16)}',
         );
       }
       if ((status & 1) == 0) return;
       if (DateTime.now().isAfter(deadline)) {
+        if (trace != null) throw TremolReportFailure.busy;
         throw StateError('Tremol remains busy');
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -110,6 +125,8 @@ class _TremolWire {
     bool ack = false,
     void Function()? beforeWrite,
   }) async {
+    final trace = TremolReportTrace.current;
+    trace?.command = command;
     await _waitReady(session);
     final sequence = _nextSequence();
     beforeWrite?.call();
@@ -117,12 +134,17 @@ class _TremolWire {
       TremolProtocol.encode(sequence, command, data),
       TremolProtocol.frameLength,
     );
+    trace?.frame(bytes, sequence, command);
     final frame = TremolProtocol.decode(
       bytes,
       sequence: sequence,
       command: command,
     );
     if (frame.error != null) {
+      if (trace != null) {
+        trace.log('ackStatus=${frame.error}');
+        throw TremolReportFailure.refused(frame.error!);
+      }
       throw _TremolCommandRefused(frame.error!, bytes[2] - 0x30, bytes[3] - 0x30);
     }
     if (frame.isAck != ack) {
@@ -166,6 +188,7 @@ class _TremolWire {
       ready: ready,
       details: {
         'externalDisplayMissing': (b[4] & 8) != 0,
+        'automaticDrawer': (b[4] & 0x10) != 0,
         'nonFiscalOpen': (openDocument & 1) != 0,
         'fiscalOpen': (openDocument & 2) != 0,
         'canCloseNonFiscal': mechanicallyReady && openDocument == 1,
@@ -197,6 +220,7 @@ class _TremolWire {
     required String openParameters,
     required List<String> lines,
     bool fp21Sample = false,
+    String? receiptQr,
   }) async {
     var dispatched = false;
     var opened = false;
@@ -220,6 +244,9 @@ class _TremolWire {
         await _command(session, 0x37, ascii.encode(line), ack: true);
       }
       if (fp21Sample) return await _finishTest(session);
+      if (receiptQr != null) {
+        await _command(session, 0x51, ascii.encode(_fp21Qr(receiptQr)), ack: true);
+      }
       await _command(session, 0x2f, [], ack: true);
       return const HardwareResult(
         CommandOutcome.succeeded,
@@ -617,7 +644,7 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
   TremolAdapter(this.connection, {SessionFactory? sessions, this.checkpoint})
     : _sessions = sessions ?? FiscalByteSession.connect,
       super(connection.model, connection.target is LanEndpoint ? connection.tcpPassword : '',
-          connection.target is FiscalSerialEndpoint ? connection.target.key : null) {
+          connection.target.key) {
     if (connection.model == FiscalModel.datecsDp25) {
       throw ArgumentError('Not a Tremol model');
     }
@@ -629,60 +656,455 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
     return ['CHM1:${hash.substring(0,24)}','CHM2:${hash.substring(24,48)}','CHM3:${hash.substring(48)}'];
   }
 
-  Future<Map<String,dynamic>> _receiptIdentity(ByteSession session) async {
-    final serial = TremolProtocol.manufacturingNumber(model, (await _command(session, 0x60, [])).data);
-    final fields=ascii.decode((await _command(session,0x71,[])).data).split(';');
-    if(fields.length!=2||!RegExp(r'^\d{4}$').hasMatch(fields[0])||!RegExp(r'^\d{7}$').hasMatch(fields[1]))throw const FormatException('Invalid fiscal identity');
-    return {'serial':serial,'z':fields[0],'number':int.parse(fields[1])};
+  // RO §2.8.16. The four-digit field is the receipt within the day.
+  Future<({String daily, String total})> _receiptCounters(ByteSession session) async {
+    final response = await _command(session, 0x71, []);
+    final fields = ascii.decode(response.data).split(';');
+    if (fields.length != 2 ||
+        !RegExp(r'^\d{4}$').hasMatch(fields[0]) ||
+        !RegExp(r'^\d{7}$').hasMatch(fields[1])) {
+      throw const FormatException('Invalid fiscal identity');
+    }
+    return (daily: fields[0], total: fields[1]);
   }
 
-  /// Bounded ACK + framed EJ stream; '@' terminates only at a frame boundary.
-  /// Reference: RO2601151250 7Ch and vendor JS demo fpEJReport/RawRead.
-  Future<String> _readReceipt(ByteSession session,int number) async {
-    if(number<1||number>999999)throw ArgumentError('EJ receipt range');
+  static const _fp21Profile = 'fp21CloseV1';
+
+  Future<({String serial, String daily, int number})> _receiptIdentity(
+    ByteSession session,
+  ) async {
+    final serial = TremolProtocol.manufacturingNumber(
+      model, (await _command(session, 0x60, [])).data,
+    );
+    final counters = await _receiptCounters(session);
+    return (
+      serial: serial,
+      daily: counters.daily,
+      number: int.parse(counters.total),
+    );
+  }
+
+  Future<String?> _closedDay(ByteSession session) async {
+    try {
+      final report = await _lastZ(session);
+      return '${report.date}/${report.number}/${report.resets}';
+    } on _TremolCommandRefused {
+      // Some registers have no previous Z. A missing day disables automatic
+      // reconciliation, never the durable journal's duplicate protection.
+      return null;
+    } on TremolReportFailure {
+      return null;
+    }
+  }
+
+  // The protected storage key already binds the ID, device and exact sale
+  // payload. Also bind the validated 38h acknowledgement to this checkpoint.
+  String _closeProof(Map<String, dynamic> checkpoint) =>
+      CommandJournal.fingerprint(connection.target.key, _fp21Profile, checkpoint);
+
+  bool _validCloseProof(Map<String, dynamic> evidence) {
+    final sequence = evidence['closeSequence'];
+    final closedAt = evidence['closedAt'];
+    if (model != FiscalModel.tremolFp21 ||
+        evidence['profile'] != _fp21Profile ||
+        sequence is! int || sequence < 0x20 || sequence > 0x9f ||
+        closedAt is! String || DateTime.tryParse(closedAt)?.isUtc != true) {
+      return false;
+    }
+    final record = Map<String, dynamic>.from(evidence)..remove('closeProof');
+    return evidence['closeProof'] == _closeProof(record);
+  }
+
+  Future<String> _readReceipt(ByteSession session, int number) async {
+    if (number < 1 || number > 999999) throw ArgumentError('EJ receipt range');
+    final n = number.toString().padLeft(6, '0');
+    final lines = await _reportLines(session, 0x7c, 'J0;N;$n;$n');
+    return lines.map((bytes) => latin1.decode(bytes).trim()).join('\n');
+  }
+
+  /// Romanian report streams end at an '@' between frames. Data may contain '@'.
+  Future<List<List<int>>> _reportLines(
+    ByteSession session,
+    int command,
+    String payload,
+  ) async {
+    final trace = TremolReportTrace.current;
+    trace?.command = command;
     await _waitReady(session);
     final sequence = _nextSequence();
-    int? length(List<int> bytes){
-      if(bytes.length>65536)throw const FormatException('EJ response too large');
-      var offset=0;
-      while(offset<bytes.length){
-        if(offset>0&&bytes[offset]==0x40)return offset+1;
-        final size=TremolProtocol.frameLength(bytes.sublist(offset));
-        if(size==null||bytes.length-offset<size)return null;
-        offset+=size;
+    final elapsed = Stopwatch()..start();
+    final lines = <List<int>>[];
+    var offset = 0, streamSize = 0, chunks = 0, lastByteMs = 0;
+    var ackSeen = false, ended = false;
+    int? framedEnd, expectedBytes;
+    String pendingKind = 'none';
+    int? length(List<int> bytes) {
+      if (bytes.length > 65536) throw const FormatException('Report too large');
+      if (bytes.length > streamSize) {
+        streamSize = bytes.length;
+        lastByteMs = elapsed.elapsedMilliseconds;
+        chunks++;
+      }
+      if (framedEnd != null) {
+        if (bytes.length != framedEnd) throw const FormatException('Bytes after report end');
+        return framedEnd;
+      }
+      while (offset < bytes.length) {
+        final control = bytes[offset];
+        if (ackSeen && control == 0x40) {
+          ended = true;
+          return offset + 1;
+        }
+        pendingKind = switch (control) {
+          2 => 'data', 6 => 'ack', 0x15 => 'nak', 0x0e => 'retry', _ => 'other',
+        };
+        expectedBytes = TremolProtocol.frameLength(bytes, offset);
+        final size = expectedBytes;
+        if (size == null || bytes.length - offset < size) return null;
+        final chunk = bytes.sublist(offset, offset + size);
+        // Both vendor SDK report captures end in 02 25 NBL 00 40.
+        // RawRead stops at @; the second data byte is opaque and still checksummed.
+        if (command == 0x7b && ackSeen && control == 2 && size == 9 &&
+            chunk[3] == 0 && chunk[4] == 0x40) {
+          trace?.frame(chunk, sequence, command);
+          TremolProtocol.decode(chunk, sequence: sequence, command: 0);
+          final end = offset + size;
+          if (end != bytes.length) throw const FormatException('Bytes after report end');
+          ended = true;
+          framedEnd = end;
+          return end;
+        }
+        late TremolFrame frame;
+        try {
+          // The ACK echoes the request sequence. The device numbers its data frames.
+          frame = TremolProtocol.decode(chunk,
+            sequence: ackSeen && control == 2 ? chunk[2] : sequence, command: command);
+        } catch (_) {
+          trace?.frame(chunk, sequence, command);
+          rethrow;
+        }
+        if (!ackSeen) {
+          trace?.frame(chunk, sequence, command);
+          if (!frame.isAck) throw const FormatException('Missing report ACK');
+          if (frame.error != null) {
+            trace?.log('ackStatus=${frame.error}');
+            throw TremolReportFailure.refused(frame.error!);
+          }
+          ackSeen = true;
+        } else {
+          if (frame.isAck) throw const FormatException('Unexpected report ACK');
+          lines.add(frame.data);
+        }
+        offset += size;
+        pendingKind = 'none';
+        expectedBytes = null;
       }
       return null;
     }
-    final n=number.toString().padLeft(6,'0');
-    final bytes=await session.exchange(TremolProtocol.encode(sequence,0x7c,ascii.encode('J0;N;$n;$n')),length);
-    var offset=0;final lines=<String>[];
-    while(offset<bytes.length-1){
-      final size=TremolProtocol.frameLength(bytes.sublist(offset))!;
-      final chunk=bytes.sublist(offset,offset+size);
-      final frame=TremolProtocol.decode(chunk,sequence:offset==0?sequence:chunk[2],command:0x7c);
-      if(frame.error!=null||offset==0&&!frame.isAck||offset>0&&frame.isAck)throw const FormatException('Invalid EJ stream');
-      if(!frame.isAck)lines.add(latin1.decode(frame.data).trim());
-      offset+=size;
+
+    try {
+      final request = TremolProtocol.encode(sequence, command, ascii.encode(payload));
+      final bytes = command == 0x7b && session is ReportByteSession
+          ? await session.exchangeReport(request, length)
+          : await session.exchange(request, length);
+      if (length(bytes) != bytes.length || !ended) throw const FormatException('Incomplete report');
+      trace?.log('streamEnd=${framedEnd == null ? 'at-boundary' : 'framed'} receivedBytes=$streamSize frames=${lines.length} chunks=$chunks');
+    } catch (error) {
+      final received = streamSize - offset;
+      final missing = expectedBytes == null ? null : expectedBytes! - received;
+      trace?.log('streamIncomplete=true receivedBytes=$streamSize offset=$offset pending=$pendingKind '
+          'expected=$expectedBytes remaining=$missing ackSeen=$ackSeen frames=${lines.length} chunks=$chunks '
+          'previousFrameVerified=${lines.isNotEmpty} elapsedMs=${elapsed.elapsedMilliseconds} '
+          'idleMs=${elapsed.elapsedMilliseconds - lastByteMs} cause=${TremolReportFailure.classify(error).code}');
+      rethrow;
     }
-    if(bytes.last!=0x40)throw const FormatException('Incomplete EJ');
-    return lines.join('\n');
+    return lines;
   }
 
-  Future<HardwareResult> reconcileReceipt(String id,Map<String,dynamic>? evidence) async {
-    const unknown=HardwareResult(CommandOutcome.unknown,message:'Bonul nu poate fi identificat sigur în casa de marcat. Necesită verificare; nu se reemite.');
-    if(evidence?['closed']!=true||evidence?['commandId']!=id||evidence?['before'] is! Map)return unknown;
-    if(_busy)return unknown;_busy=true;ByteSession? session;
+  Future<T> _readReport<T>(Future<T> Function(ByteSession) read) async {
+    if (_busy) throw StateError('Dispozitiv ocupat');
+    _busy = true;
+    ByteSession? session;
     try {
-      session=await _sessions(connection.target);
-      final before=Map<String,dynamic>.from(evidence!['before']);
-      final current=await _receiptIdentity(session);
-      final number=(before['number'] as int)+1;
-      if(current['serial']!=before['serial']||current['z']!=before['z']||current['number']!=number)return unknown;
-      final text=await _readReceipt(session,number);
-      if(!receiptMarkers(id).every((marker)=>text.split('\n').contains(marker)))return unknown;
-      return HardwareResult(CommandOutcome.succeeded,reference:'${number.toString().padLeft(7,'0')}:${current['z']}',message:'Bon identificat în jurnalul electronic Tremol',
-        fiscalIdentity:{'serialNumber':current['serial'] as String,'receiptNumber':number.toString().padLeft(7,'0'),'zNumber':current['z'] as String,'documentMode':'fiscal','fiscalEmittedAt':evidence['closedAt'] as String});
-    }catch(_){return unknown;}finally{await session?.close();_busy=false;}
+      final trace = TremolReportTrace.current;
+      final endpoint = connection.target;
+      trace?.log('open transport=${endpoint is FiscalSerialEndpoint ? endpoint.transport : "lan"}');
+      session = await _sessions(endpoint);
+      return await read(session);
+    } finally {
+      try {
+        await session?.close();
+      } finally {
+        _busy = false;
+      }
+    }
+  }
+
+  Future<void> _checkSettingModules(ByteSession session, TremolSettings settings, String id) async {
+    final required = settings.requiredModules(id);
+    if (required.isEmpty) return;
+    final request = settings.readPacket('networkModules', {});
+    final response = await _command(session, request.command, request.data);
+    final installed = settings.decode('networkModules', {}, response.data);
+    if (required.any((group) => !group.split('|').any((key) => installed[key] == true))) {
+      throw const FormatException('Modulul de comunicație necesar nu este instalat.');
+    }
+  }
+
+  Future<Map<String,Object?>> readSettings(String id, Map<String,dynamic> selector) {
+    final settings = TremolSettings(model);
+    final packet = settings.readPacket(id, selector);
+    return _readReport((session) async {
+      await _checkSettingModules(session, settings, id);
+      final reply = await _command(session, packet.command, packet.data);
+      final values = settings.decode(id, selector, reply.data);
+      if (id == 'footer' && model == FiscalModel.tremolFp21) {
+        final width = settings.footerWidth(selector, reply.data);
+        if (width != null) values['lineWidth'] = width;
+      }
+      return values;
+    });
+  }
+
+  // LogoEditor.SetLogoFile streams a complete BMP after this five-byte
+  // header. It is not a normal length/checksum encoded command.
+  Future<void> _writeLogo(ByteSession session, List<int> data, void Function() beforeWrite) async {
+    if (session is! FiscalStreamSession) {
+      throw const FormatException('Conexiunea nu permite transferul siglei.');
+    }
+    await _waitReady(session);
+    final sequence = _nextSequence();
+    beforeWrite();
+    await session.writePrefix([2, 0x39, sequence, 0x4d, data.first]);
+    await session.writePrefix(data.sublist(1,17));
+    await Future<void>.delayed(const Duration(milliseconds:20));
+    var offset = 17;
+    while (data.length-offset>100) {
+      await session.writePrefix(data.sublist(offset,offset+100));
+      offset+=100;
+    }
+    final reply=await session.exchange(data.sublist(offset),TremolProtocol.frameLength);
+    final ack=TremolProtocol.decode(reply,sequence:sequence,command:0x4d);
+    if(!ack.isAck) throw const FormatException('Confirmare de siglă invalidă.');
+    if(ack.error!=null) throw _TremolCommandRefused(ack.error!,reply[2]-0x30,reply[3]-0x30);
+  }
+
+  Future<void> writeSettings(String id, Map<String,dynamic> selector, Map<String,dynamic> values) async {
+    final settings = TremolSettings(model);
+    final packet = settings.writePacket(id, selector, values);
+    var dispatched = false;
+    var staged = false;
+    try {
+      await _readReport((session) async {
+        final status = await _status(session);
+        if (!status.ready) throw FormatException(status.description);
+        settings.checkReports(id, status.details);
+        await _checkSettingModules(session, settings, id);
+        if (id == 'logo') {
+          await _writeLogo(session, packet.data, ()=>dispatched=true);
+          return;
+        }
+        var data = packet.data;
+        if (id == 'footer' && model == FiscalModel.tremolFp21) {
+          final read = settings.readPacket(id, selector);
+          final current = await _command(session, read.command, read.data);
+          data = settings.footerData(selector, values, current.data);
+        }
+        if (id == 'clock') {
+          final counters = await _command(session, 0x6e, ascii.encode('5'));
+          validateTremolClockChange(
+            values['dateTime'] as String,
+            counters.data,
+            model: model,
+          );
+        }
+        if (id == 'printerParameters') {
+          // M20 revisions can return the reserved ninth (FP-only) column.
+          // Preserve its presence and reject unknown layouts before programming.
+          final current = await _command(session, 0x65, []);
+          settings.decode(id, {}, current.data);
+          if (model == FiscalModel.tremolM20 && current.data.where((b) => b == 59).length == 8) {
+            data = [...data, 59, 48];
+          }
+        }
+        await _command(session, packet.command, data, ack:true, beforeWrite:()=>dispatched=true);
+        if (settings.requiresNetworkSave(id)) {
+          staged = true;
+          await _command(session, 0x4e, ascii.encode('P;A'), ack:true);
+        }
+      });
+    } catch (error) {
+      if (staged || (dispatched && error is! _TremolCommandRefused && error is! TremolCommandNotExecuted)) {
+        throw const TremolSettingWriteUnknown();
+      }
+      if (id == 'clock' && error is _TremolCommandRefused) {
+        throw TremolClockRejection.device(error.hexadecimalCode, writing: dispatched);
+      }
+      if (id == 'footer' && error is _TremolCommandRefused) {
+        throw TremolFooterRejection.device(error.hexadecimalCode, writing: dispatched);
+      }
+      if (error is FormatException) rethrow;
+      if (error is _TremolCommandRefused) throw FormatException('Casa a respins comanda (${error.hexadecimalCode}).');
+      throw const FormatException('Casa nu a executat modificarea.');
+    }
+  }
+
+  /// RO §2.8.2, balances on hand per device payment slot.
+  Future<Map<String, Object?>> registerAmounts() =>
+      TremolReportTrace.run('registerAmounts', () => _readReport((session) async {
+        final frame = await _command(session, 0x6e, ascii.encode('0'));
+        final fields = ascii.decode(frame.data).split(';');
+        if (fields.last.isEmpty) fields.removeLast();
+        if (fields.length != 11 || fields.first != '0') {
+          throw TremolReportFailure.shape;
+        }
+        final amounts = fields.skip(1).map((field) {
+          final match = RegExp(r'^ *([+-]?[0-9]+(?:\.[0-9]{1,2})?) *$').firstMatch(field);
+          // The FP21 Bluetooth profile pads each monetary column to 13.
+          final width = model == FiscalModel.tremolFp21 ? 13 : 11;
+          if (field.length > width || match == null || match.end != field.length) {
+            TremolReportTrace.current?.fieldKind('amount', field);
+            throw TremolReportFailure.shape;
+          }
+          final value = match[1]!;
+          return value.startsWith('-')
+              ? -decimalToMinor(value.substring(1))
+              : decimalToMinor(value);
+        }).toList();
+        final cash = int.parse(connection.cashPaymentCode);
+        final card = int.parse(connection.cardPaymentCode);
+        return {
+          'currency': 'RON',
+          'cashSlot': cash,
+          'cardSlot': card,
+          'cashMinor': amounts[cash],
+          'cardMinor': amounts[card],
+          'amountsMinor': amounts,
+        };
+      }));
+
+  static String _reportDate(String iso) {
+    final value = DateTime.tryParse(iso);
+    if (!RegExp(r'^20\d\d-\d\d-\d\d$').hasMatch(iso) ||
+        value == null ||
+        value.toIso8601String().substring(0, 10) != iso) {
+      throw const FormatException('Invalid report date');
+    }
+    return iso.substring(8) + iso.substring(5, 7) + iso.substring(2, 4);
+  }
+
+  Future<({String date, int number, int resets})> _lastZ(ByteSession session) async {
+    final last = ascii.decode((await _command(session, 0x73, [])).data);
+    final fields = RegExp(
+      r'^(\d\d)-(\d\d)-(20\d\d);( *[0-9]{1,4});( *[0-9]{1,4});?$',
+    ).firstMatch(last);
+    if (fields == null || fields.end != last.length || fields[4]!.length > 4 || fields[5]!.length > 4 || int.parse(fields[4]!.trim()) == 0) {
+      TremolReportTrace.current?.fieldKind('lastZ', last);
+      throw TremolReportFailure.shape;
+    }
+    final date = '${fields[3]}-${fields[2]}-${fields[1]}';
+    try {
+      _reportDate(date);
+    } on FormatException {
+      throw TremolReportFailure.shape;
+    }
+    return (
+      date: date,
+      number: int.parse(fields[4]!.trim()),
+      resets: int.parse(fields[5]!.trim()),
+    );
+  }
+
+  /// RO §§2.8.19–20. Remaining capacity is measured in Z-report records.
+  Future<Map<String, Object?>> fiscalMemoryStatus() => TremolReportTrace.run('fiscalMemoryStatus', () => _readReport((
+    session,
+  ) async {
+    final last = await _lastZ(session);
+    final remaining = ascii.decode((await _command(session, 0x74, [])).data);
+    final count = RegExp(r'^(\d{4});?$').firstMatch(remaining);
+    if (count == null || count.end != remaining.length) {
+      TremolReportTrace.current?.fieldKind('capacity', remaining);
+      throw TremolReportFailure.shape;
+    }
+    return {
+      'lastZNumber': last.number,
+      'lastZDate': last.date,
+      'freeZReportRecords': int.parse(count[1]!),
+    };
+  }));
+
+  static String _reportRange(String fromDate, String toDate) {
+    final start = _reportDate(fromDate);
+    final end = _reportDate(toDate);
+    if (fromDate.compareTo(toDate) > 0) {
+      throw const FormatException('Reversed report dates');
+    }
+    return '$start;$end';
+  }
+
+  /// RO §2.10.4 reads the same dates to the host using destination 8.
+  Future<Map<String, Object?>> fiscalMemorySummary(String fromDate, String toDate) async {
+    final range = _reportRange(fromDate, toDate);
+    return TremolReportTrace.run('fiscalMemorySummary', () => _readReport((session) async {
+      final lines = await _reportLines(session, 0x7b, '$range;8');
+      final text = lines.map(decodeFiscalText).join('\n');
+      if (text.trim().isEmpty) throw TremolReportFailure.shape;
+      return {'fromDate': fromDate, 'toDate': toDate, 'reportText': text};
+    }));
+  }
+
+  Future<HardwareResult> reconcileReceipt(String id, Map<String, dynamic>? evidence) async {
+    const unknown = HardwareResult(
+      CommandOutcome.unknown,
+      message: 'Bonul nu poate fi identificat sigur în casa de marcat. Necesită verificare; nu se reemite.',
+    );
+    if (_busy || evidence == null || evidence['closed'] != true ||
+        evidence['commandId'] != id || evidence['before'] is! Map) {
+      return unknown;
+    }
+    final legacy = !evidence.containsKey('profile');
+    if (!legacy && !_validCloseProof(evidence)) return unknown;
+    _busy = true;
+    ByteSession? session;
+    try {
+      final before = evidence['before'] as Map;
+      final number = (before['number'] as int) + 1;
+      session = await _sessions(connection.target);
+      final current = await _receiptIdentity(session);
+      if (current.serial != before['serial'] || current.number != number) {
+        return unknown;
+      }
+      final daily = current.daily;
+      if (legacy) {
+        // Earlier versions stored the first 71h field as "z". Those receipts
+        // always require all three original markers from the electronic journal.
+        if (daily != before['z']) return unknown;
+        final lines = (await _readReceipt(session, number)).split('\n');
+        if (!receiptMarkers(id).every(lines.contains)) return unknown;
+      } else if (before['lastZ'] == null ||
+          int.parse(daily) != int.parse(before['daily'] as String) + 1 ||
+          await _closedDay(session) != before['lastZ']) {
+        return unknown;
+      }
+      final receiptNumber = number.toString().padLeft(7, '0');
+      return HardwareResult(
+        CommandOutcome.succeeded,
+        reference: '$receiptNumber:$daily',
+        message: 'Bon confirmat de Tremol',
+        fiscalIdentity: {
+          'serialNumber': current.serial,
+          'receiptNumber': receiptNumber,
+          'zNumber': daily,
+          'documentMode': 'fiscal',
+          'fiscalEmittedAt': evidence['closedAt'] as String,
+        },
+      );
+    } catch (_) {
+      return unknown;
+    } finally {
+      await session?.close();
+      _busy = false;
+    }
   }
   final SessionFactory _sessions;
   Future<Map<String, Object?>> setOperator({
@@ -983,7 +1405,27 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
   /// a diagnostic X report must never turn into a fiscal-day closure (Z).
   Future<HardwareResult> printXReport() => printReport(closeDay: false);
 
-  Future<HardwareResult> printReport({required bool closeDay}) async {
+  Future<HardwareResult> printReport({required bool closeDay}) => _printReport(
+    0x7c, closeDay ? 'Z' : 'X', waitForPrinter: !closeDay,
+    completed: closeDay ? 'Raport Z confirmat · ziua fiscală închisă' : 'Raport X tipărit, fără închiderea zilei',
+    unconfirmed: 'Raport ${closeDay ? 'Z' : 'X'} neconfirmat; verifică ECR-ul',
+  );
+
+  /// RO §2.9.14. A two-date 7Bh prints the brief fiscal-memory report.
+  Future<HardwareResult> printFiscalMemorySummary(String fromDate, String toDate) async {
+    final String range;
+    try {
+      range = _reportRange(fromDate, toDate);
+    } on FormatException {
+      return const HardwareResult(CommandOutcome.rejected, message: 'Perioadă invalidă.');
+    }
+    return _printReport(0x7b, range, waitForPrinter: true,
+      completed: 'Centralizator tipărit.', unconfirmed: 'Tipărirea centralizatorului este neconfirmată.');
+  }
+
+  Future<HardwareResult> _printReport(int command, String data, {
+    required bool waitForPrinter, required String completed, required String unconfirmed,
+  }) async {
     if (_busy) {
       return const HardwareResult(
         CommandOutcome.rejected,
@@ -1001,24 +1443,19 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
           message: 'ECR nu este pregătit',
         );
       }
-      dispatched = true;
       await _command(
         session,
-        0x7c,
-        ascii.encode(closeDay ? 'Z' : 'X'),
+        command,
+        ascii.encode(data),
         ack: true,
+        beforeWrite: () => dispatched = true,
       );
-      if (!closeDay) await _waitReady(session);
-      return HardwareResult(
-        CommandOutcome.succeeded,
-        message: closeDay
-            ? 'Raport Z confirmat · ziua fiscală închisă'
-            : 'Raport X tipărit, fără închiderea zilei',
-      );
+      if (waitForPrinter) await _waitReady(session);
+      return HardwareResult(CommandOutcome.succeeded, message: completed);
     } catch (_) {
       return HardwareResult(
         dispatched ? CommandOutcome.unknown : CommandOutcome.rejected,
-        message: 'Raport ${closeDay ? 'Z' : 'X'} neconfirmat; verifică ECR-ul',
+        message: unconfirmed,
       );
     } finally {
       await session?.close();
@@ -1026,7 +1463,10 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
     }
   }
 
-  Future<HardwareResult> printNonFiscal(List<String> lines) async {
+  Future<HardwareResult> printNonFiscal(List<String> lines, {FiscalReceipt? claim}) async {
+    if (claim?.claimUrl != null && model != FiscalModel.tremolFp21) {
+      throw ArgumentError('Unsupported receipt QR model');
+    }
     if (lines.isEmpty ||
         lines.length > 100 ||
         lines.any(
@@ -1050,6 +1490,7 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
         openParameters:
             '${connection.operatorNumber};${connection.operatorPassword}',
         lines: lines,
+        receiptQr: claim?.claimUrl,
       );
     } catch (_) {
       return const HardwareResult(
@@ -1062,26 +1503,32 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
     }
   }
 
-  /// Pure preparation, before opening a fiscal document. No command injection,
-  /// implicit VAT mapping, price conversion or unsupported discount semantics.
-  List<List<int>> prepareLines(FiscalReceiptDraft receipt) => receipt.lines.map((
-    line,
-  ) {
+  /// RO 2601151250 §2.6.5. DiscAddV is a signed amount for the whole line.
+  /// POS already allocated the discount in bani, including quantity splits.
+  List<({List<int> sale, List<List<int>> notes})> prepareLines(
+    FiscalReceiptDraft receipt,
+  ) => receipt.lines.map((line) {
+    final price = minorToDecimal(line.originalUnitPriceMinor ?? line.unitPriceMinor);
+    final discount = line.discountMinor;
+    final adjustment = discount == null ? '' : '-${minorToDecimal(discount)}';
     if (!RegExp(r'^[A-E]$').hasMatch(line.vatGroup) ||
         line.name.contains(';') ||
         line.name.contains('`') ||
-        minorToDecimal(line.unitPriceMinor).length > 10 ||
+        price.length > 10 ||
+        adjustment.length > 8 ||
         line.quantityDecimal.length > 10) {
       throw ArgumentError('Unsupported Tremol fiscal line');
     }
-    final name = encodeFiscalText(line.name, maxBytes: 30);
-    return [
-      ...name,
-      ...List.filled(36 - name.length, 0x20),
+    final article = prepareTremolArticle(line, fp21: model == FiscalModel.tremolFp21);
+    final sale = <int>[
+      ...article.name,
+      ...List<int>.filled(36 - article.name.length, 0x20),
       ...ascii.encode(
-        ';${line.vatGroup};${minorToDecimal(line.unitPriceMinor)}*${line.quantityDecimal}',
+        ';${line.vatGroup};$price*${line.quantityDecimal}'
+        '${adjustment.isEmpty ? '' : ':$adjustment'}',
       ),
     ];
+    return (sale: sale, notes: article.notes);
   }).toList();
 
   List<String> prepareTenders(FiscalReceiptDraft receipt) => [
@@ -1089,8 +1536,25 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
       '${connection.paymentCode(payment.method)};0;${minorToDecimal(payment.amountMinor)};1',
   ];
 
+  // RO 2601151250, ReadStatus ST4.4 and CashDrawerOpen (2Ah).
+  // Drawer acknowledgement is independent of the already committed operation.
+  Future<String> _afterCash(ByteSession session, DeviceStatus state, String confirmed) async {
+    if (model != FiscalModel.tremolFp21 || state.details['automaticDrawer'] != false) {
+      return confirmed;
+    }
+    try {
+      await _command(session, 0x2a, [], ack: true);
+      return confirmed;
+    } catch (_) {
+      return '$confirmed. Deschiderea sertarului nu a fost confirmată. Nu repeta operația.';
+    }
+  }
+
   @override
   Future<HardwareResult> printReceipt(FiscalReceipt receipt) async {
+    if (receipt.claimUrl != null && model != FiscalModel.tremolFp21) {
+      throw ArgumentError('Unsupported receipt QR model');
+    }
     final lines = prepareLines(receipt);
     final tenders = prepareTenders(receipt);
     if (_busy) {
@@ -1105,14 +1569,30 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
     Map<String,dynamic>? evidence;
     try {
       session = await _sessions(connection.target);
-      if (!(await _status(session)).ready) {
+      final state = await _status(session);
+      if (!state.ready) {
         return const HardwareResult(
           CommandOutcome.rejected,
           message: 'ECR nu este pregătit',
         );
       }
-      if(checkpoint!=null){
-        evidence={'commandId':receipt.commandId,'before':await _receiptIdentity(session),'closed':false};
+      final fp21 = model == FiscalModel.tremolFp21;
+      if (checkpoint != null) {
+        final before = await _receiptIdentity(session);
+        evidence = {
+          if (fp21) 'profile': _fp21Profile,
+          'commandId': receipt.commandId,
+          'before': {
+            'serial': before.serial,
+            'number': before.number,
+            if (fp21) ...{
+              'daily': before.daily,
+              'lastZ': await _closedDay(session),
+            } else
+              'z': before.daily,
+          },
+          'closed': false,
+        };
         await checkpoint!(evidence);
       }
       dispatched = true;
@@ -1127,7 +1607,10 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
         ack: true,
       );
       for (final line in lines) {
-        await _command(session, 0x31, line, ack: true);
+        await _command(session, 0x31, line.sale, ack: true);
+        for (final note in line.notes) {
+          await _command(session, 0x37, note, ack: true);
+        }
       }
       final subtotal = await _command(session, 0x33, ascii.encode('0;0'));
       if (decimalToMinor(ascii.decode(subtotal.data)) != receipt.totalMinor) {
@@ -1138,32 +1621,35 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
       for (final tender in tenders) {
         await _command(session, 0x35, ascii.encode(tender), ack: true);
       }
-      if(receipt.claimToken!=null){
-        await _command(session,0x37,ascii.encode('Fidelity: ${receipt.claimToken}'),ack:true);
-        await _command(session,0x51,ascii.encode('P;I;12;${receipt.claimToken}'),ack:true);
+      if (receipt.claimUrl != null) {
+        await _command(session, 0x51, ascii.encode(_fp21Qr(receipt.claimUrl!)), ack: true);
       }
-      if(evidence!=null){
+      if (evidence != null && !fp21) {
         for(final marker in receiptMarkers(receipt.commandId)){
           await _command(session,0x37,ascii.encode(marker),ack:true);
         }
       }
-      await _command(session, 0x38, [], ack: true);
-      if(evidence!=null){
-        evidence={...evidence,'closed':true,'closedAt':DateTime.now().toUtc().toIso8601String()};
+      final close = await _command(session, 0x38, [], ack: true);
+      if (evidence != null) {
+        evidence = {
+          ...evidence,
+          'closed': true,
+          'closedAt': DateTime.now().toUtc().toIso8601String(),
+          if (fp21) 'closeSequence': close.sequence,
+        };
+        if (fp21) evidence['closeProof'] = _closeProof(evidence);
         await checkpoint!(evidence);
       }
-      final counter = await _command(session, 0x71, []);
-      final fields = ascii.decode(counter.data).split(';');
-      if (fields.length != 2 ||
-          !RegExp(r'^\d{4}$').hasMatch(fields[0]) ||
-          !RegExp(r'^\d{7}$').hasMatch(fields[1])) {
-        throw const FormatException('Missing fiscal receipt identity');
-      }
+      final counters = await _receiptCounters(session);
+      const confirmed = 'Bon confirmat de Tremol';
+      final cash = receipt.documentMode == 'fiscal' && receipt.payments.any(
+        (p) => p.method == FiscalPaymentMethod.cash && p.amountMinor > 0,
+      );
       return HardwareResult(
         CommandOutcome.succeeded,
-        reference: '${fields[1]}:${fields[0]}',
-        fiscalIdentity: {'receiptNumber':fields[1],'zNumber':fields[0]},
-        message: 'Bon confirmat de Tremol',
+        reference: '${counters.total}:${counters.daily}',
+        fiscalIdentity: {'receiptNumber': counters.total, 'zNumber': counters.daily},
+        message: cash ? await _afterCash(session, state, confirmed) : confirmed,
       );
     } catch (_) {
       return HardwareResult(
@@ -1187,13 +1673,18 @@ class TremolAdapter extends _TremolWire implements FiscalDeviceAdapter {
     ByteSession? session;bool dispatched=false;
     try {
       session=await _sessions(connection.target);
-      if(!(await _status(session)).ready)return const HardwareResult(CommandOutcome.rejected,message:'ECR nu este pregătit');
+      final state = await _status(session);
+      if(!state.ready)return const HardwareResult(CommandOutcome.rejected,message:'ECR nu este pregătit');
       dispatched=true;
       await _command(session,0x3b,[
         ...ascii.encode('${connection.operatorNumber};${connection.operatorPassword};0;${movement.withdrawal?'-':''}${minorToDecimal(movement.amountMinor)}@'),
         ...reason,
       ],ack:true);
-      return HardwareResult(CommandOutcome.succeeded,reference:movement.commandId,message:'Mișcare numerar confirmată de ECR');
+      return HardwareResult(
+        CommandOutcome.succeeded,
+        reference: movement.commandId,
+        message: await _afterCash(session, state, 'Mișcare numerar confirmată de ECR'),
+      );
     } catch(_) {
       return HardwareResult(dispatched?CommandOutcome.unknown:CommandOutcome.rejected,message:dispatched?'Rezultat numerar incert. Nu repeta operația cu alt identificator.':'Casa este indisponibilă');
     } finally {await session?.close();_busy=false;}

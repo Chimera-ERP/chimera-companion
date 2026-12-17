@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:chimera_companion/hardware/tremol_adapter.dart';
+import 'package:chimera_companion/hardware/tremol_report_diagnostics.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,6 +100,100 @@ void main() {
     'host': '192.168.6.70',
     'port': '8000',
   };
+
+  for (final scenario in ['slow progress', 'idle', 'global']) {
+    test(
+      '7Bh Bluetooth stream uses bounded activity deadlines: $scenario',
+      () async {
+        final device = FiscalDevice.fromSettings(
+          settings('tremolFp21', 'bluetooth'),
+        );
+        final packets = <Uint8List>[];
+        final writes = <List<int>>[];
+        var readReport = false;
+        var closed = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'open') return 42;
+          if (call.method == 'close') {
+            closed++;
+            return null;
+          }
+          final args = call.arguments as Map;
+          if (call.method == 'write') {
+            final bytes = args['bytes'] as Uint8List;
+            writes.add(bytes);
+            if (bytes.length == 1) {
+              packets.add(Uint8List.fromList([0x40]));
+            } else {
+              expect(bytes[3], 0x7b);
+              readReport = true;
+              final seq = bytes[2], sum = seq ^ 0x30 ^ 0x30;
+              final stream = [
+                6,
+                seq,
+                0x30,
+                0x30,
+                0x30 + (sum >> 4),
+                0x30 + (sum & 15),
+                10,
+                for (var n = 0; n < 36; n++)
+                  ...TremolProtocol.encode(seq, 0x7b, ascii.encode('A' * 64)),
+                0x40,
+              ];
+              // Recreate a paused stream in the middle of a data frame just past 2 KiB.
+              for (final end in [512, 1024, 1536, 2051, stream.length]) {
+                final start = packets.fold<int>(0, (n, p) => n + p.length);
+                packets.add(Uint8List.fromList(stream.sublist(start, end)));
+              }
+            }
+            return null;
+          }
+          if (readReport) {
+            if (scenario == 'idle' && packets.length == 1) {
+              await Future<void>.delayed(
+                Duration(milliseconds: (args['timeoutMs'] as int) + 5),
+              );
+              throw PlatformException(code: 'FISCAL_TIMEOUT');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 35));
+          }
+          return packets.removeAt(0);
+        });
+        final adapter = TremolAdapter(
+          device.connection,
+          sessions: (endpoint) => FiscalByteSession.connectWithTimeouts(
+            endpoint,
+            replyTimeout: const Duration(milliseconds: 65),
+            reportIdle: Duration(milliseconds: scenario == 'idle' ? 500 : 3000),
+            reportTotal: Duration(
+              milliseconds: scenario == 'global' ? 145 : 6000,
+            ),
+          ),
+        );
+        final read = adapter.fiscalMemorySummary('2026-01-01', '2026-01-10');
+        if (scenario == 'slow progress') {
+          expect(
+            ((await read)['reportText'] as String).split('\n'),
+            hasLength(36),
+          );
+        } else {
+          await expectLater(
+            read,
+            throwsA(
+              isA<TremolReportFailure>().having(
+                (e) => e.code,
+                'reason',
+                'tremol_report_timeout',
+              ),
+            ),
+          );
+        }
+        expect(writes.length, 2);
+        expect(writes.first, [9]);
+        expect(closed, 1);
+      },
+    );
+  }
 
   for (final transport in ['usb', 'bluetooth']) {
     for (final model in FiscalModel.values) {

@@ -81,7 +81,7 @@ class CustomerDisplay(private val context: Context) : DisplayManager.DisplayList
     private fun reconcile() {
         val target = displays().firstOrNull()
         val overlay = Settings.canDrawOverlays(context)
-        if (!enabled() || (!overlay && foregroundActivity == null) || target == null) {
+        if (CompanionBootReceiver.signageOnly(context) || !enabled() || (!overlay && foregroundActivity == null) || target == null) {
             clear()
             return
         }
@@ -150,7 +150,10 @@ class CustomerDisplay(private val context: Context) : DisplayManager.DisplayList
     }
     override fun onDisplayAdded(displayId: Int) = reconcile()
     override fun onDisplayChanged(displayId: Int) = reconcile()
-    override fun onDisplayRemoved(displayId: Int) { clear(); reconcile() }
+    override fun onDisplayRemoved(displayId: Int) {
+        if (presentation?.display?.displayId == displayId) clear()
+        reconcile()
+    }
 }
 
 private class BasketPresentation(context: Context, display: Display, initialSettings: Map<*, *>, private val bundle:DisplayBundle?=null) : Presentation(context, display) {
@@ -161,10 +164,25 @@ private class BasketPresentation(context: Context, display: Display, initialSett
     private var loaded = false
     private var fallback = false
     private val handler = Handler(Looper.getMainLooper())
+    private val fallbackIfPending = Runnable {
+        if (!loaded && !fallback) showBuiltin(true)
+    }
     private val loadTimeout = Runnable {
         if (!loaded && !fallback) {
-            android.util.Log.w("ChimeraDisplay", "Page load timed out: expected=$requestedUrl; actual=${web.url}; managed=${bundle!=null}")
-            showBuiltin(true)
+            val localUrl = bundle?.url
+            if (localUrl == null || web.url != localUrl) {
+                fallbackIfPending.run()
+            } else {
+                // A local document may already be interactive while Chromium queues
+                // its native commit callback. Allow a bounded renderer response.
+                handler.postDelayed(fallbackIfPending, 3000)
+                val url = JSONObject.quote(localUrl)
+                web.evaluateJavascript("location.href === $url && ['interactive','complete'].includes(document.readyState)") { ready ->
+                    if (!loaded && !fallback && web.url == localUrl) {
+                        if (ready == "true") pageReady(web, localUrl) else fallbackIfPending.run()
+                    }
+                }
+            }
         }
     }
     var pageState = "loading"
@@ -186,6 +204,7 @@ private class BasketPresentation(context: Context, display: Display, initialSett
         val exactPage = bundle != null || fallback || requestedUrl.isNullOrEmpty()
         if (if(exactPage) url != expected else !sameOrigin(url, expected)) return
         handler.removeCallbacks(loadTimeout)
+        handler.removeCallbacks(fallbackIfPending)
         loaded = true
         pageState = if(fallback) "fallback" else "ready"
         android.util.Log.i("ChimeraDisplay", "Page ready: $url; managed=${bundle!=null}; fallback=$fallback")
@@ -246,6 +265,7 @@ private class BasketPresentation(context: Context, display: Display, initialSett
     }
     private fun showBuiltin(failed: Boolean) {
         handler.removeCallbacks(loadTimeout)
+        handler.removeCallbacks(fallbackIfPending)
         loaded = false; fallback = failed; pageState = if(failed) "fallback" else "loading"
         web.stopLoading()
         web.loadUrl(builtinUrl)

@@ -111,7 +111,10 @@ Future<Map<String, dynamic>> currentDevicePairing() async {
   final device = pairing['device_id'] as String;
   return _renewals.putIfAbsent(
     device,
-    () => _renewPairing(pairing).whenComplete(() => _renewals.remove(device)),
+    () => _renewPairing(pairing).whenComplete(() {
+      // Removing this very Future must not return it to whenComplete.
+      _renewals.remove(device);
+    }),
   );
 }
 

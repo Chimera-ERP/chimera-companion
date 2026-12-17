@@ -16,6 +16,8 @@ object BootStartupTrials {
     fun run(runner: Instrumentation, serviceOnly: Boolean) {
         val context = runner.targetContext
         val prefs = context.getSharedPreferences("companion_lifecycle", Context.MODE_PRIVATE)
+        val hadMode = prefs.contains("signage_only")
+        val originalMode = CompanionBootReceiver.signageOnly(context)
         val hadSetting = prefs.contains("resume_on_boot")
         val previous = prefs.getBoolean("resume_on_boot", false)
         var result = Activity.RESULT_OK
@@ -31,7 +33,8 @@ object BootStartupTrials {
                 receiver.onReceive(probe, Intent(Intent.ACTION_BOOT_COMPLETED).putExtra("operation", "payment"))
                 receiver.onReceive(probe, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
                 check(probe.starts == 0)
-                CompanionBootReceiver.startByUser(probe)
+                CompanionBootReceiver.startByUser(probe, signageOnly = true)
+                check(CompanionBootReceiver.signageOnly(context))
                 check(CompanionBootReceiver.resumeOnBoot(context) && probe.starts == 1)
                 listOf(null, "untrusted.action", Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_PACKAGE_REPLACED).forEach {
                     receiver.onReceive(probe, Intent().setAction(it))
@@ -52,6 +55,7 @@ object BootStartupTrials {
         } finally {
             if (serviceOnly) runner.runOnMainSync { CompanionBootReceiver.stopByUser(context) }
             val edit = prefs.edit()
+            if (hadMode) edit.putBoolean("signage_only", originalMode) else edit.remove("signage_only")
             if (hadSetting) edit.putBoolean("resume_on_boot", previous) else edit.remove("resume_on_boot")
             edit.commit()
         }

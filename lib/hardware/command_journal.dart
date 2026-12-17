@@ -15,6 +15,10 @@ Object? _canonical(Object? value) {
 /// Transport authorization is validated before a new dispatch, not part of
 /// the financial command identity. Renewing a lease/proof must not repeat it.
 Map<String, Object?> _businessPayload(String operation, Map<String, Object?> payload) {
+  if (operation == 'fiscalMemorySummaryPrint') {
+    return Map<String, Object?>.from(payload)
+      ..remove('recoveryOnly')..remove('operatorName')..remove('canResetOperatorReport');
+  }
   if (['xReport','zReport','nonFiscal'].contains(operation)) {
     return Map<String,Object?>.from(payload)..remove('recoveryOnly');
   }

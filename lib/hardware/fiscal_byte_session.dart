@@ -7,17 +7,20 @@ import 'connection.dart';
 import 'datecs_gateway_protocol.dart';
 import 'tcp_transport.dart';
 import 'tremol_protocol.dart';
+import 'tremol_report_diagnostics.dart';
 
 /// Opens the selected transport once. Commands stay on this handle through close.
-class FiscalByteSession implements ByteSession {
-  FiscalByteSession._(this._handle, this._timeout);
+class FiscalByteSession implements FiscalStreamSession, ReportByteSession {
+  FiscalByteSession._(this._handle, this._timeout, [this._reportIdle = ReportByteSession.idle, this._reportTotal = ReportByteSession.total]);
 
   static const _channel = MethodChannel('chimera/fiscal-serial');
   final int _handle;
-  final Duration _timeout;
+  final Duration _timeout, _reportIdle, _reportTotal;
   final List<int> _buffer = [];
   bool _busy = false;
   bool _closed = false;
+
+  bool get canReuse => !_closed && !_busy && _buffer.isEmpty;
 
   static Future<ByteSession> connect(FiscalEndpoint endpoint) =>
       connectWithTimeouts(endpoint);
@@ -26,6 +29,8 @@ class FiscalByteSession implements ByteSession {
     FiscalEndpoint endpoint, {
     Duration connectTimeout = const Duration(seconds: 5),
     Duration replyTimeout = const Duration(seconds: 15),
+    Duration reportIdle = ReportByteSession.idle,
+    Duration reportTotal = ReportByteSession.total,
   }) async {
     if (endpoint is LanEndpoint) {
       return TcpByteSession.connectWithTimeouts(
@@ -42,7 +47,7 @@ class FiscalByteSession implements ByteSession {
     };
     final handle = await _channel.invokeMethod<int>('open', args);
     if (handle == null) throw StateError('Casa serială a fost deconectată.');
-    final session = FiscalByteSession._(handle, replyTimeout);
+    final session = FiscalByteSession._(handle, replyTimeout, reportIdle, reportTotal);
     if (target.transport == 'bluetooth') return session;
     // Serial adapters may have no descriptor, or share one across units.
     // Work proceeds only on the same handle on which the register identified itself.
@@ -124,11 +129,15 @@ class FiscalByteSession implements ByteSession {
         );
       }
     } else {
-      final sequence = TremolProtocol.nextSerialSequence(sequenceKey);
+      final sequence = TremolProtocol.nextEndpointSequence(sequenceKey);
       const command = 0x60;
+      final trace = TremolReportTrace.current;
+      trace?.command = command;
       final ready = (await exchange([
         9,
       ], (bytes) => bytes.isEmpty ? null : 1)).single;
+      trace?.log('identityPoll=${ready.toRadixString(16)}');
+      if (trace != null && (ready & 1) != 0) throw TremolReportFailure.busy;
       if ((ready & 0xf0) != 0x40 || (ready & 1) != 0) {
         throw StateError(
           'Casa trebuie să fie disponibilă pentru citirea seriei.',
@@ -138,12 +147,17 @@ class FiscalByteSession implements ByteSession {
         TremolProtocol.encode(sequence, command, []),
         TremolProtocol.frameLength,
       );
+      trace?.frame(reply, sequence, command);
       final frame = TremolProtocol.decode(
         reply,
         sequence: sequence,
         command: command,
       );
       if (frame.isAck) {
+        if (trace != null && frame.error != null) {
+          trace.log('ackStatus=${frame.error}');
+          throw TremolReportFailure.refused(frame.error!);
+        }
         throw const FormatException(
           'Citirea seriei de fabricație Tremol nu a fost confirmată.',
         );
@@ -156,15 +170,40 @@ class FiscalByteSession implements ByteSession {
   }
 
   @override
-  Future<List<int>> exchange(
-    List<int> request,
-    int? Function(List<int>) frameLength,
-  ) async {
+  Future<void> writePrefix(List<int> bytes) async {
+    if (_busy || _closed || _buffer.isNotEmpty) {
+      throw StateError('Sesiune serială indisponibilă.');
+    }
+    _busy=true;
+    try {
+      await _channel.invokeMethod<void>('write', {
+        'session': _handle, 'bytes': Uint8List.fromList(bytes),
+        'timeoutMs': _timeout.inMilliseconds,
+      });
+    } finally {
+      _busy=false;
+    }
+  }
+
+  @override
+  Future<List<int>> exchange(List<int> request, int? Function(List<int>) frameLength) =>
+      _exchange(request, frameLength, false);
+
+  @override
+  Future<List<int>> exchangeReport(List<int> request, int? Function(List<int>) frameLength) =>
+      _exchange(request, frameLength, true);
+
+  Future<List<int>> _exchange(List<int> request, int? Function(List<int>) frameLength, bool report) async {
     if (_closed || _busy) throw StateError('Sesiune serială indisponibilă.');
     _busy = true;
     final elapsed = Stopwatch()..start();
+    final idle = Stopwatch()..start();
     int remaining() {
-      final ms = (_timeout - elapsed.elapsed).inMilliseconds;
+      var ms = ((report ? _reportTotal : _timeout) - elapsed.elapsed).inMilliseconds;
+      if (report) {
+        final idleMs = (_reportIdle - idle.elapsed).inMilliseconds;
+        if (ms > idleMs) ms = idleMs;
+      }
       if (ms <= 0) {
         throw TimeoutException('Casa nu a răspuns în timpul permis.');
       }
@@ -198,6 +237,10 @@ class FiscalByteSession implements ByteSession {
         });
         if (chunk == null) throw StateError('Casa a întrerupt conexiunea.');
         // FTDI can return a modem status packet with no protocol bytes.
+        if (report && chunk.isNotEmpty) {
+          remaining(); // Enforce the deadline even if native I/O returned late.
+          idle.reset();
+        }
         _buffer.addAll(chunk);
         if (_buffer.length > 65536) {
           throw const FormatException('Hardware response too large');

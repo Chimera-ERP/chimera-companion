@@ -9,6 +9,7 @@ import 'pos_operator_session.dart';
 import 'sale_admission.dart';
 import 'payment_rejection.dart';
 import '../erp_commands.dart';
+import '../fiscal_settings_command.dart';
 
 typedef RefreshTrust = Future<Map<String, dynamic>> Function();
 
@@ -221,6 +222,7 @@ class OfflineSession {
           policy['origin'] != origin) {
         throw const FormatException('Trusted operator passkey policy required');
       }
+      late final String credentialId;
       if (body['posOperatorSession'] != null ||
           proof['posSessionHash'] != null) {
         final evidence = body['posOperatorSession'];
@@ -229,7 +231,7 @@ class OfflineSession {
                 sha256.convert(utf8.encode(jsonEncode(evidence))).toString()) {
           throw const FormatException('Changed POS session evidence');
         }
-        proof['authorizationExpires'] = verifyPosOperatorSession(
+        final verified = verifyPosOperatorSession(
           evidence: evidence,
           pair: pair,
           operator: operator,
@@ -239,6 +241,8 @@ class OfflineSession {
           origin: origin,
           now: now,
         );
+        proof['authorizationExpires'] = verified.expiry;
+        credentialId = verified.credentialId;
       } else {
         // Compatibility for old POS releases only. New clients never prompt for
         // or create a separate Companion operator session.
@@ -345,11 +349,25 @@ class OfflineSession {
           };
         }
         proof['operatorSession'] = sessionId;
+        credentialId = _operatorSessions[sessionId]['credential'] as String;
         proof['authorizationExpires'] = [
           (pair['exp'] as int) * 1000,
           (operator['exp'] as int) * 1000,
           _operatorSessions[sessionId]['exp'] as int,
         ].reduce((a, b) => a < b ? a : b);
+      }
+      if (fiscalSettingsOperations.contains(proof['operation'])) {
+        proof['settingsCredential'] = credentialId;
+        proof['settingsPairVersion'] = pair['version'];
+      }
+      if (proof['operation'] == 'fiscalSettingsWrite') {
+        final freshUntil = ((operator['iat'] as int) + 120) * 1000;
+        if (freshUntil <= now.millisecondsSinceEpoch) {
+          throw const FormatException('Fresh settings authorization required');
+        }
+        if (freshUntil < (proof['authorizationExpires'] as int)) {
+          proof['authorizationExpires'] = freshUntil;
+        }
       }
       proof['operatorId'] = operator['sub'];
       proof['operatorName'] = operator['operatorName'];
@@ -387,17 +405,56 @@ class OfflineSession {
       kind: 'erp',
       now: _clock.check(_now()),
     );
-    if (grant['pos'] != 'erp' ||
+    final operations = grant['operations'] as List;
+    if (operations.length != 1 ||
+        grant['pos'] != 'erp' ||
         grant['payloadHash'] != hardwarePayloadHash(payload) ||
-        !_sameKey(grant['peer']['jwk'], _publicKey) ||
-        ![
-          'nonFiscal',
-          'xReport',
-          'zReport',
-          'rawEcr',
-          'companionDiagnostics',
-          'companionRefreshAuthorization',
-        ].contains((grant['operations'] as List).single)) {
+        !_sameKey(grant['peer']?['jwk'], _publicKey)) {
+      throw const FormatException('Invalid ERP hardware authorization');
+    }
+    final operation = operations.single;
+    if (operation == 'rawEcr' &&
+        (payload.length != 2 ||
+            payload['command'] is! int ||
+            !const [0x20, 0x21].contains(payload['command']) ||
+            payload['data'] is! List ||
+            (payload['data'] as List).isNotEmpty)) {
+      throw const FormatException(
+        'ERP service diagnostics allow only status and version',
+      );
+    }
+    if (fiscalSettingsOperations.contains(operation)) {
+      final uuid = RegExp(
+        r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+        caseSensitive: false,
+      );
+      if (grant['version'] != 1 ||
+          grant['commandId'] is! String ||
+          !uuid.hasMatch(grant['commandId']) ||
+          grant['equipmentId'] is! String ||
+          !uuid.hasMatch(grant['equipmentId']) ||
+          !['tremolM20', 'tremolFp21'].contains(grant['equipmentModel']) ||
+          grant['equipmentVersion'] is! int ||
+          grant['equipmentVersion'] < 1 ||
+          grant['equipment'] is! String ||
+          (grant['equipment'] as String).isEmpty ||
+          (grant['sub'] as String).isEmpty ||
+          grant['dispatch'] is! bool ||
+          grant['exp'] - grant['iat'] > 120 ||
+          !_sameKey(grant['cnf']?['jwk'], _publicKey)) {
+        throw const FormatException(
+          'Invalid ERP fiscal settings authorization',
+        );
+      }
+      validateFiscalSettingsCommand(operation, payload);
+    } else if (![
+      'nonFiscal',
+      'xReport',
+      'zReport',
+      'rawEcr',
+      'companionDiagnostics',
+      'companionRefreshAuthorization',
+    ].contains(operation)) {
       throw const FormatException('Invalid ERP hardware authorization');
     }
     return grant;
@@ -639,6 +696,18 @@ class OfflineSession {
               )
               .firstOrNull?['loyalty_payment_code']
           as String?;
+  void verifyReceiptOrigin(String origin, int version, {required bool nonFiscal}) {
+    final policy = _trust['fidelity_receipt'];
+    if (policy is! Map ||
+        policy['origin'] != origin ||
+        policy['version'] != version ||
+        (nonFiscal && policy['nonfiscal'] != true)) {
+      throw ArgumentError(
+        'Sincronizează setările Fidelity din ERP înainte de încasare.',
+      );
+    }
+  }
+
   void verifyFidelity(String token, String id, Map<String, dynamic> payload) {
     final grant = _verifier.verify(
       token,
@@ -770,6 +839,42 @@ class OfflineSession {
       throw const FormatException('Payment evidence does not match this sale');
     }
     return value['reference'] as String;
+  }
+
+  bool erpSettingsGrantCurrent(Map<String, dynamic> grant) {
+    final now = _clock.check(_now()).millisecondsSinceEpoch;
+    return grant['org'] == org &&
+        grant['location'] == location &&
+        grant['companion'] == companion &&
+        grant['dispatch'] == true &&
+        now < (grant['exp'] as int) * 1000 &&
+        (_trust['equipment'] as List? ?? []).any(
+          (item) =>
+              item['kind'] == 'ecr' &&
+              item['companion_id'] == companion &&
+              item['id'] == grant['equipmentId'] &&
+              item['version'] == grant['equipmentVersion'] &&
+              (item['port'] == 0
+                      ? item['host']
+                      : "${item['host']}:${item['port']}") ==
+                  grant['equipment'],
+        );
+  }
+
+  bool settingsGrantCurrent(Map<String, dynamic> verified, DateTime expiry) {
+    final peer = (_trust['peers'] as List? ?? [])
+        .where((p) => p['pos_id'] == verified['posId'])
+        .firstOrNull;
+    return expiry.isAfter(_clock.check(_now())) &&
+        verified['settingsCredential'] is String &&
+        verified['settingsPairVersion'] is int &&
+        !_locallyRevoked.contains(verified['posId']) &&
+        !(_trust['revoked_credentials'] as List? ?? []).contains(
+          verified['settingsCredential'],
+        ) &&
+        peer != null &&
+        peer['revoked'] == false &&
+        peer['version'] == verified['settingsPairVersion'];
   }
 
   bool ownsEquipment(String kind, String host, int port) =>

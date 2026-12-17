@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -37,6 +40,41 @@ class CustomerDisplayTestRunner : Instrumentation() {
                 check(display!!.update(basket + ("revision" to 9L))["applied"] == false)
                 check(display!!.update(basket + mapOf("revision" to 11L, "totalMinor" to 0, "lines" to emptyList<Any>()))["state"] == "ready")
                 check(display!!.update(basket + ("revision" to 12L))["state"] == "showing")
+            }
+            if (bootMode == "disconnect") {
+                var originalPage: WebView? = null
+                runOnMainSync { originalPage = displayWebView(display!!) }
+                // Simulate a cast/capture screen ending while the customer's screen stays attached.
+                val manager = targetContext.getSystemService(DisplayManager::class.java)
+                val auxiliary = manager.createVirtualDisplay("capture", 320, 240, 160, null, 0)
+                val auxiliaryId = auxiliary.display.displayId
+                val disconnected = CountDownLatch(1)
+                val listener = object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) {}
+                    override fun onDisplayChanged(displayId: Int) {}
+                    override fun onDisplayRemoved(displayId: Int) {
+                        if (displayId == auxiliaryId) disconnected.countDown()
+                    }
+                }
+                manager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+                try {
+                    auxiliary.release()
+                    check(disconnected.await(5, TimeUnit.SECONDS)) { "Auxiliary screen did not disconnect" }
+                } finally {
+                    manager.unregisterDisplayListener(listener)
+                }
+                var stateAfterRemoval: Any? = null
+                runOnMainSync { stateAfterRemoval = display!!.status()["state"] }
+                check(stateAfterRemoval == "showing") { "Unrelated screen disconnect cleared the customer's basket: $stateAfterRemoval" }
+                var currentPage: WebView? = null
+                runOnMainSync { currentPage = displayWebView(display!!) }
+                check(currentPage === originalPage) { "Unrelated screen disconnect replaced the advertising page" }
+                runOnMainSync { display!!.onDisplayRemoved(requireNotNull(displayWebView(display!!).display).displayId) }
+                var stateAfterCustomerRemoval: Any? = null
+                runOnMainSync { stateAfterCustomerRemoval = display!!.status()["state"] }
+                check(stateAfterCustomerRemoval == "ready") { "Customer screen retained the previous shopper's basket" }
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "Auxiliary screen disconnected; basket and advertising WebView retained. Removing customer screen cleared the basket.\n") })
+                return
             }
             // No Activity owns this window; verify it remains visible in background.
             Thread.sleep(1000)
@@ -90,6 +128,17 @@ class CustomerDisplayTestRunner : Instrumentation() {
                 web.webViewClient.onPageFinished(web,"https://appassets.androidplatform.net/customer-display/")
             }
             check(readDownloadedPage(display!!).getInt("frames")==before.getInt("frames")){"Accepted wrong root-page completion"}
+            // Simulate a delayed native page-ready callback after the verified document
+            // has committed. Its renderer can independently prove readiness at the deadline.
+            triggerPendingLoadDeadline(display!!)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+            var verified = false
+            while (!verified && android.os.SystemClock.elapsedRealtime() < deadline) {
+                val probe = readDownloadedPage(display!!)
+                verified = probe.optString("sentinel") == "unique-managed-script" && probe.optInt("frames") > before.getInt("frames")
+                if (!verified) Thread.sleep(50)
+            }
+            check(verified) { "A ready verified document was replaced at its load deadline" }
             runOnMainSync {
                 check(display!!.status()["pageState"]=="ready"){"Local bundle load failed: ${display!!.status()}"}
                 display!!.update(mapOf("posId" to "synthetic","revision" to 1L,"lines" to listOf(mapOf("name" to "Coffee","quantity" to 1,"totalMinor" to 650)),"currency" to "RON","totalMinor" to 650,"presentation" to mapOf("url" to "https://untrusted.example/")))
@@ -105,6 +154,14 @@ class CustomerDisplayTestRunner : Instrumentation() {
         finally{runOnMainSync{display?.clear();prefs.edit().putBoolean("enabled",enabled).putString("bundleDirectory",previous).commit()};directory.deleteRecursively()}
     }
     // Test-only reflection avoids adding a JavaScript/native bridge to production.
+    private fun triggerPendingLoadDeadline(display: CustomerDisplay) {
+        runOnMainSync {
+            val page = CustomerDisplay::class.java.getDeclaredField("presentation").apply { isAccessible = true }.get(display)!!
+            page.javaClass.getDeclaredField("loaded").apply { isAccessible = true }.setBoolean(page, false)
+            val deadline = page.javaClass.getDeclaredField("loadTimeout").apply { isAccessible = true }.get(page) as Runnable
+            deadline.run()
+        }
+    }
     private fun displayWebView(display:CustomerDisplay):WebView {
         val page=CustomerDisplay::class.java.getDeclaredField("presentation").apply{isAccessible=true}.get(display)!!
         return page.javaClass.getDeclaredField("web").apply{isAccessible=true}.get(page) as WebView

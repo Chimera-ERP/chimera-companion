@@ -1,3 +1,5 @@
+const companionRuntimeModeKey = 'companion_runtime_mode_v1';
+
 enum SetupProfile { pos, kds, pds, custom }
 
 enum SetupAudience { front, back, custom }

@@ -47,12 +47,13 @@ class TremolProtocol {
     return value;
   }
 
-  // A USB/Bluetooth connection can reopen for each status, admission and write.
+  // A transport can reopen for each status, admission and write.
   // The printer remembers the previous command sequence across such opens.
-  static final _serialSequences = <String, int>{};
-  static int nextSerialSequence(String key) {
-    final last = _serialSequences[key] ?? (0x20 + Random.secure().nextInt(128));
-    return _serialSequences[key] = last == 0x9f ? 0x20 : last + 1;
+  static final _endpointSequences = <String, int>{};
+  static int nextEndpointSequence(String key) {
+    final last =
+        _endpointSequences[key] ?? (0x20 + Random.secure().nextInt(128));
+    return _endpointSequences[key] = last == 0x9f ? 0x20 : last + 1;
   }
 
   static List<int> encode(int sequence, int command, List<int> data) {
@@ -69,24 +70,34 @@ class TremolProtocol {
     return [2, ...body, 0x30 + (sum >> 4), 0x30 + (sum & 15), 10];
   }
 
-  static int? frameLength(List<int> bytes) {
-    if (bytes.isEmpty) return null;
-    if (bytes.first == 0x15 || bytes.first == 0x0e) {
-      if (bytes.length != 1) {
+  static int? frameLength(List<int> bytes, [int offset = 0]) {
+    if (bytes.length == offset) return null;
+    if (bytes[offset] == 0x15 || bytes[offset] == 0x0e) {
+      if (bytes.length - offset != 1) {
         throw const FormatException('Unexpected bytes after Tremol control');
       }
       return 1;
     }
-    if (bytes.first == 6) return 7;
-    if (bytes.first != 2) {
+    if (bytes[offset] == 6) return 7;
+    if (bytes[offset] != 2) {
       throw const FormatException('Unexpected Tremol control byte');
     }
-    if (bytes.length < 2) return null;
-    final length = bytes[1] - 0x20 + 4;
+    if (bytes.length - offset < 2) return null;
+    final length = bytes[offset + 1] - 0x20 + 4;
     if (length < 7 || length > 259) {
       throw const FormatException('Invalid Tremol length');
     }
     return length;
+  }
+
+  static bool hasValidChecksum(List<int> bytes) {
+    if (bytes.length < 7) return false;
+    var sum = 0;
+    for (var i = 1; i < bytes.length - 3; i++) {
+      sum ^= bytes[i];
+    }
+    return bytes[bytes.length - 3] == 0x30 + (sum >> 4) &&
+        bytes[bytes.length - 2] == 0x30 + (sum & 15);
   }
 
   static TremolFrame decode(
@@ -105,15 +116,22 @@ class TremolProtocol {
     if (seq != sequence || (!ack && actualCommand != command)) {
       throw const FormatException('Mismatched Tremol response');
     }
-    final body = bytes.sublist(1, bytes.length - 3);
-    final sum = body.fold<int>(0, (sum, byte) => sum ^ byte);
-    if (bytes[bytes.length - 3] != 0x30 + (sum >> 4) ||
-        bytes[bytes.length - 2] != 0x30 + (sum & 15)) {
+    if (!hasValidChecksum(bytes)) {
       throw const FormatException('Invalid Tremol checksum');
     }
-    final errors = ack && (bytes[2] != 0x30 || bytes[3] != 0x30)
-        ? '${bytes[2] - 0x30}${bytes[3] - 0x30}'
-        : null;
+    String? errors;
+    if (ack) {
+      final device = bytes[2] - 0x30, commandError = bytes[3] - 0x30;
+      if (device < 0 || device > 15 || commandError < 0 || commandError > 15) {
+        throw const FormatException('Invalid Tremol ACK status');
+      }
+      if (device != 0 || commandError != 0) {
+        errors = ((device << 4) | commandError)
+            .toRadixString(16)
+            .padLeft(2, '0')
+            .toUpperCase();
+      }
+    }
     return TremolFrame(
       seq,
       actualCommand,

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:forui/forui.dart';
 import 'device_setup.dart';
+import 'setup_profile.dart';
 import 'companion_scene.dart';
 import 'pairing.dart';
 import 'debug_panel.dart';
@@ -249,8 +250,7 @@ class _CompanionEntryState extends State<CompanionEntry> {
       : _complete == true
       ? CompanionHome(bridge: widget.bridge)
       : DeviceSetupPage(
-          scales: widget.bridge?.scales,
-          console: widget.bridge?.console,
+          bridge: widget.bridge,
           onCompleted: () {
             if (mounted) setState(() => _complete = true);
           },
@@ -270,6 +270,9 @@ class _CompanionHomeState extends State<CompanionHome> {
   final _detailKey = GlobalKey();
   String? _error;
   Timer? _scaleFreshness;
+  bool _runtimeLoaded = false;
+  bool _displaySignage = false;
+  List<Listenable> _observedHardware = [];
   static const _titles = [
     'Chimera',
     'Casa de marcat',
@@ -285,11 +288,6 @@ class _CompanionHomeState extends State<CompanionHome> {
     super.initState();
     _bridge = widget.bridge ?? LocalBridge();
     _bridge.addListener(_update);
-    _bridge.scales.addListener(_update);
-    _bridge.console.addListener(_update);
-    _scaleFreshness = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_bridge.scales.reading != null) _update();
-    });
     _start();
   }
 
@@ -297,31 +295,71 @@ class _CompanionHomeState extends State<CompanionHome> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _start() async {
-    try {
-      await _bridge.start();
-      if (mounted) setState(() => _error = null);
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _error =
-              'Conexiunea POS necesită un certificat HTTPS local valid.',
-        );
+  void _observeHardware(bool active) {
+    if (_observedHardware.isNotEmpty == active) return;
+    if (active) {
+      final scales = _bridge.scales;
+      _observedHardware = [scales, _bridge.console];
+      for (final service in _observedHardware) {
+        service.addListener(_update);
       }
+      _scaleFreshness = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (scales.reading != null) _update();
+      });
+    } else {
+      _scaleFreshness?.cancel();
+      for (final service in _observedHardware) {
+        service.removeListener(_update);
+      }
+      _observedHardware = [];
     }
+  }
+
+  Future<void> _start({bool applyMode = false}) async {
+    String? error;
+    try {
+      final only =
+          await const FlutterSecureStorage().read(
+            key: companionRuntimeModeKey,
+          ) ==
+          'signageOnly';
+      if (!mounted) return;
+      if (applyMode) _observeHardware(false);
+      setState(() {
+        _runtimeLoaded = true;
+        _displaySignage = only;
+        if (only) _selected = null;
+      });
+      if (applyMode) {
+        await _bridge.applySavedMode();
+      } else {
+        await _bridge.start();
+      }
+    } catch (_) {
+      error = applyMode
+          ? 'Modul selectat nu a putut porni. Verifică setările și reîncearcă.'
+          : _displaySignage
+          ? 'Conexiunea pentru afișaj digital a eșuat. Reîncearcă actualizarea.'
+          : 'Conexiunea POS necesită un certificat HTTPS local valid.';
+    }
+    if (!mounted) return;
+    _observeHardware(!_displaySignage && !_bridge.signageOnly);
+    setState(() {
+      _runtimeLoaded = true;
+      _error = error;
+      if (_bridge.signageOnly) _selected = null;
+    });
   }
 
   @override
   void dispose() {
     _bridge.removeListener(_update);
-    _bridge.scales.removeListener(_update);
-    _bridge.console.removeListener(_update);
-    _scaleFreshness?.cancel();
+    _observeHardware(false);
     if (widget.bridge == null) unawaited(_bridge.close());
     super.dispose();
   }
 
-  Future<void> _open(Widget page) async {
+  Future<void> _open(Widget page, {bool checkMode = false}) async {
     if (_bridge.busy) return;
     _bridge.configurationOpen = true;
     try {
@@ -331,8 +369,19 @@ class _CompanionHomeState extends State<CompanionHome> {
     } finally {
       _bridge.configurationOpen = false;
       if (mounted) {
-        await _bridge.maintainConnectivity();
-        await _bridge.refresh();
+        final changed =
+            checkMode &&
+            (await const FlutterSecureStorage().read(
+                      key: companionRuntimeModeKey,
+                    ) ==
+                    'signageOnly') !=
+                _bridge.signageOnly;
+        if (changed) {
+          await _start(applyMode: true);
+        } else {
+          await _bridge.maintainConnectivity();
+          await _bridge.refresh();
+        }
       }
     }
   }
@@ -523,6 +572,9 @@ class _CompanionHomeState extends State<CompanionHome> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      if (!_runtimeLoaded) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
       final wide = constraints.maxWidth >= 840;
       final detail = _selected;
       final connections = ListView(
@@ -548,77 +600,89 @@ class _CompanionHomeState extends State<CompanionHome> {
                 () => _select(0, wide),
                 state: _bridge.erpConnected ? 'Conectat' : 'Offline',
               ),
-              _row(
-                'Casa de marcat',
-                '${_bridge.ecr['name']}',
-                Icons.receipt_long_outlined,
-                () => _select(1, wide),
-                state: _bridge.ecr['state'] == 'unconfigured'
-                    ? 'Opțional'
-                    : _bridge.ecr['state'] == 'ready'
-                    ? 'Conectat'
-                    : 'De verificat',
-              ),
-              _row(
-                'Terminal de plată',
-                'Viva Terminal',
-                Icons.contactless_outlined,
-                () => _select(2, wide),
-                state: _bridge.payment['state'] == 'disabled'
-                    ? 'Opțional'
-                    : _bridge.payment['state'] == 'ready'
-                    ? 'Conectat'
-                    : 'De verificat',
-              ),
-              _row(
-                'POS',
-                _bridge.port == null
-                    ? 'Server HTTPS oprit'
-                    : 'Server HTTPS disponibil',
-                Icons.point_of_sale_outlined,
-                () => _select(3, wide),
-              ),
-              _row(
-                'Cântar',
-                _bridge.scales.selectedName ?? 'Bluetooth · neconfigurat',
-                Icons.scale_outlined,
-                () => _select(5, wide),
-                state: _bridge.scales.state.name == 'ready'
-                    ? (_bridge.scales.reading != null &&
-                              DateTime.now().difference(
-                                    _bridge.scales.reading!.observedAt,
-                                  ) <=
-                                  const Duration(seconds: 2)
-                          ? '${_bridge.scales.reading!.net} g'
-                          : 'Conectat')
-                    : _bridge.scales.state.name == 'connecting' ||
-                          _bridge.scales.connecting
-                    ? 'Conectare…'
-                    : _bridge.scales.state.name == 'error'
-                    ? 'De verificat'
-                    : _bridge.scales.selectedId == null
-                    ? 'Opțional'
-                    : 'Deconectat',
-              ),
-              _row(
-                'Ecran client',
-                'Coș și total',
-                Icons.monitor_outlined,
-                () => _select(4, wide),
-              ),
-              _row(
-                'Imprimantă producție',
-                'Tichete și etichete · LAN',
-                Icons.print_outlined,
-                () => _select(6, wide),
-              ),
-              _row(
-                'Consolă KDS',
-                'Ulanzi · USB',
-                Icons.keyboard_outlined,
-                () => _select(7, wide),
-                state: _bridge.console.connected ? 'Conectat' : 'Opțional',
-              ),
+              if (_displaySignage)
+                FTile(
+                  prefix: const Icon(Icons.live_tv_outlined),
+                  title: const Text('Afișaj digital'),
+                  subtitle: Text(
+                    _bridge.signageRunning
+                        ? 'Serviciul de afișaj este pornit.'
+                        : 'Serviciul de afișaj este oprit.',
+                  ),
+                )
+              else ...[
+                _row(
+                  'Casa de marcat',
+                  '${_bridge.ecr['name']}',
+                  Icons.receipt_long_outlined,
+                  () => _select(1, wide),
+                  state: _bridge.ecr['state'] == 'unconfigured'
+                      ? 'Opțional'
+                      : _bridge.ecr['state'] == 'ready'
+                      ? 'Conectat'
+                      : 'De verificat',
+                ),
+                _row(
+                  'Terminal de plată',
+                  'Viva Terminal',
+                  Icons.contactless_outlined,
+                  () => _select(2, wide),
+                  state: _bridge.payment['state'] == 'disabled'
+                      ? 'Opțional'
+                      : _bridge.payment['state'] == 'ready'
+                      ? 'Conectat'
+                      : 'De verificat',
+                ),
+                _row(
+                  'POS',
+                  _bridge.port == null
+                      ? 'Server HTTPS oprit'
+                      : 'Server HTTPS disponibil',
+                  Icons.point_of_sale_outlined,
+                  () => _select(3, wide),
+                ),
+                _row(
+                  'Cântar',
+                  _bridge.scales.selectedName ?? 'Bluetooth · neconfigurat',
+                  Icons.scale_outlined,
+                  () => _select(5, wide),
+                  state: _bridge.scales.state.name == 'ready'
+                      ? (_bridge.scales.reading != null &&
+                                DateTime.now().difference(
+                                      _bridge.scales.reading!.observedAt,
+                                    ) <=
+                                    const Duration(seconds: 2)
+                            ? '${_bridge.scales.reading!.net} g'
+                            : 'Conectat')
+                      : _bridge.scales.state.name == 'connecting' ||
+                            _bridge.scales.connecting
+                      ? 'Conectare…'
+                      : _bridge.scales.state.name == 'error'
+                      ? 'De verificat'
+                      : _bridge.scales.selectedId == null
+                      ? 'Opțional'
+                      : 'Deconectat',
+                ),
+                _row(
+                  'Ecran client',
+                  'Coș și total',
+                  Icons.monitor_outlined,
+                  () => _select(4, wide),
+                ),
+                _row(
+                  'Imprimantă producție',
+                  'Tichete și etichete · LAN',
+                  Icons.print_outlined,
+                  () => _select(6, wide),
+                ),
+                _row(
+                  'Consolă KDS',
+                  'Ulanzi · USB',
+                  Icons.keyboard_outlined,
+                  () => _select(7, wide),
+                  state: _bridge.console.connected ? 'Conectat' : 'Opțional',
+                ),
+              ],
             ],
           ),
           if (_error != null)
@@ -694,10 +758,8 @@ class _CompanionHomeState extends State<CompanionHome> {
                 onSelected: (value) {
                   if (value == 'settings') {
                     _open(
-                      DeviceSetupPage(
-                        scales: _bridge.scales,
-                        console: _bridge.console,
-                      ),
+                      DeviceSetupPage(initialStep: 5, bridge: _bridge),
+                      checkMode: true,
                     );
                   }
                   if (value == 'diagnostic') _diagnostics();
@@ -709,13 +771,20 @@ class _CompanionHomeState extends State<CompanionHome> {
                     );
                   }
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'settings', child: Text('Configurare')),
-                  PopupMenuItem(value: 'diagnostic', child: Text('Diagnostic')),
-                  PopupMenuItem(
-                    value: 'console',
-                    child: Text('Consolă ECR · DEV'),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'settings',
+                    child: Text('Configurare'),
                   ),
+                  const PopupMenuItem(
+                    value: 'diagnostic',
+                    child: Text('Diagnostic'),
+                  ),
+                  if (!_displaySignage)
+                    const PopupMenuItem(
+                      value: 'console',
+                      child: Text('Consolă ECR · DEV'),
+                    ),
                 ],
               ),
             ],

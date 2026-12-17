@@ -75,6 +75,8 @@ class FiscalReceiptDraft {
     required this.paymentMethod,
     this.cui,
     this.claimToken,
+    this.claimOrigin,
+    this.fidelityVersion,
     this.documentMode = 'fiscal',
     List<ReceiptPayment>? payments,
   }) : lines = List.unmodifiable(lines),
@@ -93,8 +95,13 @@ class FiscalReceiptDraft {
             totalMinor ||
         this.payments.map((p) => p.method).toSet().length !=
             this.payments.length ||
-        (claimToken != null &&
-            !RegExp(r'^[A-Za-z0-9]{12}$').hasMatch(claimToken!)) ||
+        (claimToken == null
+            ? claimOrigin != null || fidelityVersion != null
+            : !RegExp(r'^[A-Za-z0-9]{12}$').hasMatch(claimToken!) ||
+              (fidelityVersion ?? 0) <= 0 ||
+              claimOrigin == null ||
+              !RegExp(r'^https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$').hasMatch(claimOrigin!) ||
+              claimUrl!.length > 200) ||
         (cui != null && !RegExp(r'^(RO)?[1-9][0-9]{1,9}$').hasMatch(cui!)) ||
         lines.fold<int>(0, (sum, line) => sum + line.grossTotalMinor) !=
             totalMinor) {
@@ -110,6 +117,10 @@ class FiscalReceiptDraft {
   final FiscalPaymentMethod paymentMethod;
   final String? cui;
   final String? claimToken;
+  final String? claimOrigin;
+  final int? fidelityVersion;
+  String? get claimUrl =>
+      claimToken == null ? null : '$claimOrigin/#receipt=$claimToken';
   final String documentMode;
   final List<ReceiptPayment> payments;
 }
@@ -125,6 +136,8 @@ class FiscalReceipt extends FiscalReceiptDraft {
     super.payments,
     super.cui,
     super.claimToken,
+    super.claimOrigin,
+    super.fidelityVersion,
     super.documentMode,
     this.confirmedPaymentReference,
   }) {
@@ -149,6 +162,8 @@ class FiscalReceipt extends FiscalReceiptDraft {
          payments: draft.payments,
          cui: draft.cui,
          claimToken: draft.claimToken,
+         claimOrigin: draft.claimOrigin,
+         fidelityVersion: draft.fidelityVersion,
          documentMode: draft.documentMode,
          confirmedPaymentReference: confirmedPaymentReference,
        );
@@ -161,11 +176,34 @@ class FiscalReceipt extends FiscalReceiptDraft {
     'paymentMethod': paymentMethod.name,
     'confirmedPaymentReference': confirmedPaymentReference,
     if (cui != null) 'cui': cui,
-    if (claimToken != null) 'claimToken': claimToken,
+    if (claimToken != null) ...{
+      'claimToken': claimToken,
+      'claimOrigin': claimOrigin,
+      'fidelityVersion': fidelityVersion,
+    },
     'documentMode': documentMode,
     'payments': payments.map((p) => p.toJson()).toList(),
     'lines': lines.map((line) => line.toJson()).toList(),
   };
+}
+
+typedef ReceiptCustomization = ({String group, String value});
+
+List<ReceiptCustomization> receiptCustomizations(Object? raw) {
+  if (raw == null) return const [];
+  // Match the ERP variant contract, with at most one value per group.
+  if (raw is! List || raw.length > 10) {
+    throw ArgumentError('Invalid receipt customizations');
+  }
+  return List.unmodifiable(raw.map((item) {
+    if (item case {'group': String group, 'value': String value}) {
+      if (group.length <= 120 && value.length <= 120 &&
+          group.trim().isNotEmpty && value.trim().isNotEmpty) {
+        return (group: group, value: value);
+      }
+    }
+    throw ArgumentError('Invalid receipt customization');
+  }));
 }
 
 class FiscalLine {
@@ -175,6 +213,9 @@ class FiscalLine {
     required this.grossTotalMinor,
     required this.vatGroup,
     required this.unitPriceMinor,
+    this.originalUnitPriceMinor,
+    this.discountMinor,
+    this.customizations = const [],
   }) {
     if (name.trim().isEmpty ||
         vatGroup.trim().isEmpty ||
@@ -186,17 +227,38 @@ class FiscalLine {
         !RegExp(r'[1-9]').hasMatch(quantityDecimal)) {
       throw ArgumentError('Invalid fiscal line');
     }
+    final original = originalUnitPriceMinor;
+    final reduction = discountMinor;
+    if (original != null || reduction != null) {
+      if (original == null || reduction == null ||
+          original <= unitPriceMinor || original > 99999999 ||
+          reduction <= 0 ||
+          lineTotalMinor(original, quantityDecimal) - reduction != grossTotalMinor) {
+        throw ArgumentError('Invalid fiscal line discount');
+      }
+    }
   }
   final String name;
+  final List<ReceiptCustomization> customizations;
   // Decimal text avoids losing precision before conversion to the device SDK.
   final String quantityDecimal;
   final int grossTotalMinor;
   final String vatGroup;
   final int unitPriceMinor;
+  // Keep the settled unit price for reconciliation and older adapters.
+  final int? originalUnitPriceMinor;
+  final int? discountMinor;
   Map<String, Object> toJson() => {
     'name': name,
+    if (customizations.isNotEmpty)
+      'customizations': [
+        for (final option in customizations)
+          {'group': option.group, 'value': option.value},
+      ],
     'quantity': quantityDecimal,
     'unitPriceMinor': unitPriceMinor,
+    'originalUnitPriceMinor': ?originalUnitPriceMinor,
+    'discountMinor': ?discountMinor,
     'grossTotalMinor': grossTotalMinor,
     'vatGroup': vatGroup,
   };

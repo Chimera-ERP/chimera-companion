@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chimera_companion/hardware/contracts.dart';
 import 'package:chimera_companion/hardware/connection.dart';
+import 'package:chimera_companion/hardware/fiscal_device.dart';
 import 'package:chimera_companion/hardware/tcp_transport.dart';
 import 'package:chimera_companion/hardware/tremol_adapter.dart';
 import 'package:chimera_companion/hardware/tremol_protocol.dart';
@@ -107,6 +108,29 @@ FiscalReceipt receipt({String name = 'Cafea',String? cui}) => FiscalReceipt(
   ],
 );
 
+FiscalConnection vatConnection(FiscalModel model) => connection(model: model);
+
+class VatFixture extends FiscalDevice {
+  VatFixture({FiscalModel model = FiscalModel.tremolFp21})
+      : super(vatConnection(model));
+  Map<String, double> rates = {'A': 0, 'B': 0, 'C': 0, 'D': 0, 'E': 0};
+  Map<String, Object?> owner = {'registered': false, 'number': '12345678'};
+  String? department = 'B';
+  final reads = <String>[];
+  @override
+  Future<Map<String, double>> readVatRates() async {
+    reads.add('rates');
+    return rates;
+  }
+  @override
+  Future<Map<String, Object?>> readSettings(String settingId, Map<String, dynamic> selector) async {
+    reads.add(settingId);
+    if (settingId == 'ownerVat') return owner;
+    if (settingId == 'department' && selector['number'] == 1) return {'vatClass': department};
+    throw StateError('Unexpected read');
+  }
+}
+
 class DatecsPeer implements ByteSession {
   final List<List<int>> requests = [];
   @override
@@ -140,6 +164,97 @@ class DatecsPeer implements ByteSession {
 }
 
 void main() {
+  test('strict FP21 zero rate resolves only from the programmed nonpayer department', () async {
+    final device = VatFixture();
+    expect(await device.receiptVatGroups({0}, requireUniqueVat: true), {0:'B'});
+    expect(device.reads, ['rates', 'ownerVat', 'department']);
+    for (final invalid in [
+      VatFixture()..owner = {'registered':true,'number':'12345678'},
+      VatFixture()..owner = {'registered':false,'number':''},
+      VatFixture()..owner = {'number':'12345678'},
+      VatFixture()..department = 'E',
+      VatFixture()..department = null,
+      VatFixture()..rates['D'] = 21,
+      VatFixture()..rates.remove('A'),
+      VatFixture(model:FiscalModel.tremolM20),
+      VatFixture(model:FiscalModel.datecsDp25),
+    ]) {
+      await expectLater(invalid.receiptVatGroups({0}, requireUniqueVat: true), throwsArgumentError);
+    }
+    final ordinary = VatFixture()..rates = {'A': 21, 'B': 11, 'C': 11, 'D': 0, 'E': 0};
+    expect(await ordinary.receiptVatGroups({21}, requireUniqueVat: true), {21:'A'});
+    await expectLater(ordinary.receiptVatGroups({11}, requireUniqueVat: true), throwsArgumentError);
+    await expectLater(ordinary.receiptVatGroups({19}, requireUniqueVat: true), throwsArgumentError);
+    expect(await ordinary.receiptVatGroups({11}, requireUniqueVat: false), {11:'B'});
+    expect(ordinary.reads, everyElement('rates'));
+  });
+  test('FP21 prints the two exact tenders on one receipt, with a single close', () async {
+    final peer = TremolPeer();
+    final adapter = TremolAdapter(connection(model: FiscalModel.tremolFp21), sessions: (_) async => peer);
+    final mixed = FiscalReceipt(
+      commandId: 'mixed', currency: 'RON', paymentMethod: FiscalPaymentMethod.card,
+      confirmedPaymentReference: 'test-payment', totalMinor: 2000, lines: receipt().lines,
+      payments: [
+        ReceiptPayment(method: FiscalPaymentMethod.card, amountMinor: 1245),
+        ReceiptPayment(method: FiscalPaymentMethod.cash, amountMinor: 755),
+      ],
+    );
+    final result = await adapter.printReceipt(mixed);
+    expect(result.outcome, CommandOutcome.succeeded);
+    expect(peer.requests.where((r) => r.length > 3 && r[3] == 0x35)
+      .map((r) => ascii.decode(r.sublist(4, r.length - 3))).toList(), ['1;0;12.45;1','0;0;7.55;1']);
+    expect(peer.commands.where((command) => command == 0x38).length, 1);
+    expect(peer.commands.where((command) => command == 0x2a), hasLength(1));
+    expect(peer.commands.last, 0x2a);
+  });
+  TremolAdapter fp21(TremolPeer peer) => TremolAdapter(
+    connection(model: FiscalModel.tremolFp21), sessions: (_) async => peer,
+  );
+  test('FP21 cash pulses once after identity, never on a card or automatic drawer', () async {
+    final peer = TremolPeer();
+    expect((await fp21(peer).printReceipt(receipt())).outcome, CommandOutcome.succeeded);
+    expect(peer.commands, [0x20, 0x30, 0x31, 0x33, 0x35, 0x38, 0x71, 0x2a]);
+    final auto = TremolPeer()..statusBytes[4] = 0x90;
+    await fp21(auto).printReceipt(receipt());
+    expect(auto.commands, isNot(contains(0x2a)));
+    final card = TremolPeer();
+    final paid = await fp21(card).printReceipt(FiscalReceipt(
+      commandId: 'card', currency: 'RON', paymentMethod: FiscalPaymentMethod.card,
+      confirmedPaymentReference: 'test-card', totalMinor: 2000, lines: receipt().lines,
+    ));
+    expect(paid.outcome, CommandOutcome.succeeded);
+    expect(card.commands, isNot(contains(0x2a)));
+    for (final lost in [0x35, 0x38, 0x71]) {
+      final failed = TremolPeer()..loseOn = lost;
+      expect((await fp21(failed).printReceipt(receipt())).outcome, CommandOutcome.unknown);
+      expect(failed.commands, isNot(contains(0x2a)));
+    }
+  });
+  test('FP21 drawer refusal or loss cannot replay a closed receipt', () async {
+    for (final peer in [TremolPeer()..loseOn = 0x2a, TremolPeer()..reject03On = 0x2a]) {
+      final sale = await fp21(peer).printReceipt(receipt());
+      expect(sale.outcome, CommandOutcome.succeeded);
+      expect(sale.reference, '0000001:0001');
+      expect(sale.message, contains('sertar'));
+      expect(peer.commands.where((c) => c == 0x2a), hasLength(1));
+      expect(peer.commands.where((c) => c == 0x38), hasLength(1));
+    }
+  });
+  test('FP21 deposit and withdrawal pulse only after ACK and preserve cash result', () async {
+    for (final withdrawal in [true, false]) {
+      final request = CashMovementRequest(commandId:'cash', amountMinor:500, withdrawal:withdrawal, reason:'Test');
+      for (final lost in [null, 0x3b, 0x2a]) {
+        final peer = TremolPeer()..loseOn = lost;
+        final cash = await fp21(peer).cashMovement(request);
+        expect(cash.outcome, lost == 0x3b ? CommandOutcome.unknown : CommandOutcome.succeeded);
+        expect(peer.commands, [0x20, 0x3b, if (lost != 0x3b) 0x2a]);
+        if (lost == 0x2a) expect(cash.message, contains('sertar'));
+      }
+      final auto = TremolPeer()..statusBytes[4] = 0x10;
+      await fp21(auto).cashMovement(request);
+      expect(auto.commands, [0x20, 0x3b]);
+    }
+  });
   test('RO cash deposit and withdrawal use signed amounts and the operator password',() async {
     for(final withdrawal in [false,true]) {
       final peer=TremolPeer();
@@ -340,7 +455,9 @@ void main() {
     expect(peer.commands, isEmpty);
   });
   test('Tremol pads the sale name to the vendor 36-byte field', () {
-    final data = TremolAdapter(connection()).prepareLines(receipt()).single;
+    final line = TremolAdapter(connection()).prepareLines(receipt()).single;
+    expect(line.notes, isEmpty);
+    final data = line.sale;
     expect(ascii.decode(data), '${'Cafea'.padRight(36)};A;20.00*1');
   });
   test('Tremol polls busy without resending fiscal commands', () async {

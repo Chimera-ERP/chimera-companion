@@ -106,6 +106,8 @@ jobs:
           TAG: ${{ steps.plan.outputs.tag }}
         run: |
           gh release create "$TAG" release/*.apk release/companion-update.json release/SHA256SUMS release/companion.apk.sigstore.json --draft --target "$GITHUB_SHA" --title "Companion $TAG" --notes-file release/notes.md
+          cp "release/companion-${TAG#v}.apk" "$RUNNER_TEMP/companion.apk"
+          gh release upload "$TAG" "$RUNNER_TEMP/companion.apk"
           gh release edit "$TAG" --draft=false --latest
       - name: Remove runner signing material
         if: always()

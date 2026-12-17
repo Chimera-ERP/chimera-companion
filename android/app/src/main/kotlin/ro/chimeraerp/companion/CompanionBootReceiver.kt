@@ -25,8 +25,10 @@ class CompanionBootReceiver : BroadcastReceiver() {
         private fun preferences(context: Context) = context.getSharedPreferences("companion_lifecycle", Context.MODE_PRIVATE)
         fun resumeOnBoot(context: Context): Boolean = preferences(context).getBoolean("resume_on_boot", false)
 
-        fun startByUser(context: Context) {
-            check(preferences(context).edit().putBoolean("resume_on_boot", true).commit())
+        fun signageOnly(context: Context): Boolean = preferences(context).getBoolean("signage_only", false)
+
+        fun startByUser(context: Context, signageOnly: Boolean = false) {
+            check(preferences(context).edit().putBoolean("resume_on_boot", true).putBoolean("signage_only", signageOnly).commit())
             startService(context)
         }
 

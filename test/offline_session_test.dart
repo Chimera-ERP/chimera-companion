@@ -47,6 +47,21 @@ void main() {
     });
   });
   tearDown(() async => directory.delete(recursive: true));
+  test('receipt QR requires the enrolled ERP origin, version and document mode', () async {
+    const origin = 'https://fidelity.example.test';
+    void verify(String url, int version, {bool nonFiscal = false}) =>
+        session.verifyReceiptOrigin(url, version, nonFiscal: nonFiscal);
+    expect(() => verify(origin, 4), throwsArgumentError);
+    await session.updateTrust({
+      'signing_keys': [fixture['authority']],
+      'peers': [],
+      'fidelity_receipt': {'origin': origin, 'version': 4, 'nonfiscal': false},
+    });
+    verify(origin, 4);
+    expect(() => verify('https://other.example.test', 4), throwsArgumentError);
+    expect(() => verify(origin, 5), throwsArgumentError);
+    expect(() => verify(origin, 4, nonFiscal: true), throwsArgumentError);
+  });
   test(
     'signed pairing accepts equivalent keys and issues distinct challenges',
     () async {

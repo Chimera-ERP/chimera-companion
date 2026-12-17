@@ -7,16 +7,33 @@ import 'datecs_rou_adapter.dart';
 import 'money.dart';
 import 'tcp_transport.dart';
 import 'fiscal_byte_session.dart';
+import 'fp21_bluetooth_link.dart';
 import 'tremol_adapter.dart';
+import 'tremol_settings.dart';
+export 'tremol_settings.dart' show TremolSettingWriteUnknown;
 import 'command_journal.dart';
 import 'datecs_receipt_recovery.dart';
 
 /// One application contract. Protocol detection never falls back after a write.
 class FiscalDevice {
-  FiscalDevice(this.connection, {this.profile = DatecsProfile.auto});
+  FiscalDevice(
+    this.connection, {
+    this.profile = DatecsProfile.auto,
+    this.checkoutLink,
+  });
+  final Fp21BluetoothLink? checkoutLink;
   final FiscalConnection connection;
   final DatecsProfile profile;
   Future<void> Function(Map<String,dynamic>)? receiptCheckpoint;
+
+  Future<T> _withTremol<T>(Future<T> Function(TremolAdapter) action) {
+    final link = checkoutLink;
+    if (link != null) {
+      return link.run(connection, action, checkpoint: receiptCheckpoint);
+    }
+    return action(TremolAdapter(connection, checkpoint: receiptCheckpoint));
+  }
+
   Future<HardwareResult> reconcileReceipt(String commandId,Map<String,dynamic>? evidence) async {
     if(_tremol)return TremolAdapter(connection).reconcileReceipt(commandId,evidence);
     if(['asciiMx','rouMx'].contains(evidence?['profile']))return DatecsReceiptRecovery.read(connection.target,commandId,evidence);
@@ -31,6 +48,38 @@ class FiscalDevice {
     FiscalModel.datecsDp25 => 'Datecs DP-25',
   };
   bool get _tremol => connection.model != FiscalModel.datecsDp25;
+  List<String> get reportCapabilities =>
+      _tremol ? const ['registerAmounts', 'fiscalMemorySummary', 'fiscalMemoryStatus', 'fiscalMemorySummaryPrint'] : const [];
+
+  List<Map<String,Object?>> get settingsCatalog => TremolSettings(connection.model).catalog;
+
+  Future<Map<String,Object?>> readSettings(String settingId, Map<String,dynamic> selector) {
+    if (!_tremol) throw const FormatException('Setări indisponibile pentru acest model.');
+    return _withTremol((adapter) => adapter.readSettings(settingId, selector));
+  }
+
+  Future<void> writeSettings(String settingId, Map<String,dynamic> selector, Map<String,dynamic> values) {
+    if (!_tremol) throw const FormatException('Setări indisponibile pentru acest model.');
+    return TremolAdapter(connection).writeSettings(settingId, selector, values);
+  }
+
+  Future<Map<String, Object?>> readReport(
+    String operation,
+    Map<String, dynamic> payload,
+  ) async {
+    if (!reportCapabilities.contains(operation) || operation == 'fiscalMemorySummaryPrint') {
+      throw UnsupportedError('Raport indisponibil');
+    }
+    final adapter = TremolAdapter(connection);
+    if (operation == 'registerAmounts') return adapter.registerAmounts();
+    if (operation == 'fiscalMemoryStatus') return adapter.fiscalMemoryStatus();
+    final from = payload['fromDate'], to = payload['toDate'];
+    if (from is! String || to is! String) {
+      throw const FormatException('Interval invalid');
+    }
+    return adapter.fiscalMemorySummary(from, to);
+  }
+
   List<String> get capabilities => [
     'status',
     'saleAuthorize',
@@ -42,7 +91,9 @@ class FiscalDevice {
     if (_tremol || (_detectedProfile ?? profile) == DatecsProfile.asciiMx) 'settlementV2',
     if(_tremol||(_detectedProfile??profile)==DatecsProfile.asciiMx) 'nonFiscalSale',
     if(connection.loyaltyPaymentCode!=null&&(_tremol||(_detectedProfile??profile)==DatecsProfile.asciiMx)) 'loyaltyPayment',
-    if(_tremol) ...['buyerTaxId','cashDeposit','cashWithdraw','receiptClaimBarcode'],
+    if (_tremol) 'cashCard',
+    if(_tremol) ...['buyerTaxId','cashDeposit','cashWithdraw'],
+    if(connection.model == FiscalModel.tremolFp21) 'receiptClaimQr',
     if (_tremol) 'operatorLogin',
     'fiscalReceipt',
     'xReport',
@@ -50,7 +101,10 @@ class FiscalDevice {
     if (_tremol || (_detectedProfile ?? profile) == DatecsProfile.asciiMx)
       'nonFiscal',
   ];
-  factory FiscalDevice.fromSettings(Map<String, dynamic> data) => FiscalDevice(
+  factory FiscalDevice.fromSettings(
+    Map<String, dynamic> data, {
+    Fp21BluetoothLink? checkoutLink,
+  }) => FiscalDevice(
     FiscalConnection(
       id: 'local-ecr',
       model: FiscalModel.values.byName(data['model'] as String),
@@ -66,9 +120,10 @@ class FiscalDevice {
     profile: DatecsProfile.values.byName(
       data['datecsProfile'] as String? ?? 'auto',
     ),
+    checkoutLink: checkoutLink,
   );
   Future<DeviceStatus> readStatus() async {
-    if (_tremol) return TremolAdapter(connection).readStatus();
+    if (_tremol) return _withTremol((adapter) => adapter.readStatus());
     final state = await DatecsDeviceClient(
       connection.target,
       profile: profile,
@@ -128,7 +183,7 @@ class FiscalDevice {
           : 'Schimbul de operator ECR este neconfirmat în Companion. Recuperează operația originală.';
       return false;
     }
-    final actual = await TremolAdapter(connection).readOperatorConfiguration();
+    final actual = await _withTremol((adapter) => adapter.readOperatorConfiguration());
     operatorReadinessMessage = 'Numele citit din ECR (${actual['name']}) nu corespunde numelui autorizat (${identity['operatorName']}).';
     return actual['name'] == identity['operatorName'];
   }
@@ -159,8 +214,13 @@ class FiscalDevice {
     ).printReport(closeDay: closeDay);
   }
 
+  Future<HardwareResult> printFiscalMemorySummary(String from, String to) async {
+    if (!_tremol) return const HardwareResult(CommandOutcome.rejected, message: 'Centralizator indisponibil.');
+    return TremolAdapter(connection).printFiscalMemorySummary(from, to);
+  }
+
   Future<Map<String, double>> readVatRates() async {
-    if (_tremol) return TremolAdapter(connection).readVatRates();
+    if (_tremol) return _withTremol((adapter) => adapter.readVatRates());
     if ((_detectedProfile ?? profile) == DatecsProfile.auto) {
       final state = await readStatus();
       if (!state.ready) throw StateError(state.description);
@@ -174,7 +234,59 @@ class FiscalDevice {
     };
   }
 
+  /// Resolve each rate once per draft, before card confirmation or fiscal writes.
+  Future<Map<num, String>> receiptVatGroups(
+    Set<num> requested, {
+    required bool requireUniqueVat,
+  }) async {
+    if (requested.isEmpty) return {};
+    final rates = await readVatRates();
+    final groups = <num, String>{};
+    for (final rate in requested) {
+      final matches = rates.entries.where(
+        (entry) => (entry.value - rate).abs() < 0.001,
+      );
+      if (matches.isEmpty) throw ArgumentError('VAT rate absent from ECR');
+      if (!requireUniqueVat || matches.length == 1) {
+        groups[rate] = matches.first.key;
+        continue;
+      }
+
+      // On a non-registered FP21, all programmable classes may be zero.
+      // Only accept the standard department's programmed class. E is exempt.
+      const programmable = {'A', 'B', 'C', 'D'};
+      if (connection.model == FiscalModel.tremolFp21 &&
+          rate == 0 &&
+          programmable.every((key) => rates[key] == 0)) {
+        final owner = await readSettings('ownerVat', {});
+        final number = owner['number'];
+        if (owner['registered'] == false &&
+            number is String && number.trim().isNotEmpty) {
+          final department = await readSettings('department', {'number': 1});
+          final group = department['vatClass'];
+          if (group is String && programmable.contains(group)) {
+            groups[rate] = group;
+            continue;
+          }
+        }
+      }
+      throw ArgumentError('Ambiguous VAT rate on ECR');
+    }
+    return groups;
+  }
+
   void validateReceipt(FiscalReceiptDraft draft) {
+    if (draft.claimToken != null && connection.model != FiscalModel.tremolFp21) {
+      throw ArgumentError('Acest model nu acceptă QR Fidelity.');
+    }
+    final methods = draft.payments.map((tender) => tender.method).toSet();
+    if (methods.contains(FiscalPaymentMethod.card) &&
+        methods.contains(FiscalPaymentMethod.cash) &&
+        (!_tremol || methods.length != 2 || draft.documentMode != 'fiscal' ||
+          draft.paymentMethod != FiscalPaymentMethod.card ||
+          draft.payments.first.method != FiscalPaymentMethod.card)) {
+      throw ArgumentError('Plata numerar și card nu este disponibilă pentru acest bon.');
+    }
     if (draft.documentMode == 'nonfiscal') {
       if (!_tremol && (_detectedProfile ?? profile) != DatecsProfile.asciiMx) {
         throw ArgumentError(
@@ -218,7 +330,7 @@ class FiscalDevice {
     if(receipt.documentMode=='nonfiscal')return nonFiscalSale(receipt);
     if(!_tremol&&receipt.claimToken!=null)return const HardwareResult(CommandOutcome.rejected,message:'Codul de fidelitate nu este implementat pentru acest adaptor Datecs');
     if(!_tremol && receipt.cui!=null)return const HardwareResult(CommandOutcome.rejected,message:'CUI fiscal nu este încă implementat pentru acest model Datecs');
-    if (_tremol) return TremolAdapter(connection,checkpoint:receiptCheckpoint).printReceipt(receipt);
+    if (_tremol) return _withTremol((adapter) => adapter.printReceipt(receipt));
     final state = await DatecsDeviceClient(
       connection.target,
       profile: profile,
@@ -254,7 +366,6 @@ class FiscalDevice {
       'TOTAL ${minorToDecimal(receipt.totalMinor)} RON',
       for (final tender in receipt.payments)
         '${tender.method.name.toUpperCase()} ${minorToDecimal(tender.amountMinor)} RON',
-      if (receipt.claimToken != null) 'Fidelity: ${receipt.claimToken}',
     ];
     validateNonFiscalLines(lines);
     return lines;
@@ -263,8 +374,11 @@ class FiscalDevice {
   Future<HardwareResult> nonFiscalSale(FiscalReceipt receipt) async {
     final lines = _nonFiscalSaleLines(receipt);
     HardwareResult result;
-    if(_tremol){result=await TremolAdapter(connection).printNonFiscal(lines);}
-    else{final state=await DatecsDeviceClient(connection.target,profile:profile).inspect();if(!state.ready||state.profile!=DatecsProfile.asciiMx)return HardwareResult(CommandOutcome.rejected,message:state.description);result=await DatecsGatewayAdapter(connection.target).printNonFiscal(lines,claimToken:receipt.claimToken);}
+    if (receipt.claimToken != null && connection.model != FiscalModel.tremolFp21) {
+      throw ArgumentError('Acest model nu acceptă QR Fidelity.');
+    }
+    if(_tremol){result=await _withTremol((adapter)=>adapter.printNonFiscal(lines,claim:receipt));}
+    else{final state=await DatecsDeviceClient(connection.target,profile:profile).inspect();if(!state.ready||state.profile!=DatecsProfile.asciiMx)return HardwareResult(CommandOutcome.rejected,message:state.description);result=await DatecsGatewayAdapter(connection.target).printNonFiscal(lines);}
     return HardwareResult(result.outcome,reference:result.reference,message:result.message,fiscalIdentity:{...result.fiscalIdentity,'documentMode':'nonfiscal'});
   }
 

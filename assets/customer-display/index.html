@@ -19,7 +19,42 @@ body:not(.idle).banner main{grid-template-columns:1fr;grid-template-rows:130px m
 .total{border-top:3px solid var(--accent)}.total strong{background:var(--accent);color:var(--on-accent);padding:4px 12px;border-radius:8px;outline:1px solid var(--line)}.total small{color:inherit}.free,.light .free{color:var(--accent-ink)}
 @media(max-width:700px){body:not(.idle).banner .welcome{display:block;min-width:0}body:not(.idle).banner .welcome h1{font-size:18px}body:not(.idle).banner .hero{gap:12px;padding:12px}.total strong{font-size:clamp(22px,7vw,40px)}}
 @media(max-height:520px){main{gap:16px;padding:16px}.hero{padding:20px}.welcome h1{font-size:28px}.identity img{max-height:45px}.order{padding:0}.order header{padding-bottom:12px}.row{padding:12px 0;font-size:18px}.total{padding-top:12px}.total strong{font-size:36px}}
-</style></head><body class="idle split"><main><section class="hero" id="hero"><img id="media" alt=""><div class="identity"><img id="logo" alt="Logo" hidden><span class="mark" id="mark"></span><span id="brand">Bine ai venit</span></div><div class="welcome"><h1 id="headline">Comanda ta,<br>pregătită cu grijă.</h1><p id="message"></p></div></section><section class="order"><header><h2>Comanda ta</h2><span id="count"></span></header><div id="lines" class="lines"></div><footer class="total"><span>Total</span><strong><span id="total">0,00</span><small id="currency">RON</small></strong></footer></section></main>
+/* A single symbol travels between the idle artwork and the edge of the receipt. */
+body.brand-panel main {--rail:38%;--inset:clamp(16px,4vw,64px);--motion:540ms;--ease:cubic-bezier(.45,0,.2,1);position:relative;display:block;padding:0;background:#000;color:#fff}
+body.brand-panel .hero {display:block;position:absolute;inset:0;padding:0;background:#000;border-radius:0}
+.brand-panel .identity {display:contents}
+.brand-panel #logo {position:absolute;z-index:2;left:calc(var(--rail) / 2);top:50%;transform:translate(-50%,-50%);width:calc(var(--rail) - 2 * var(--inset));height:80%;max-width:none;max-height:none;object-fit:contain}
+.brand-panel.idle #logo {left:76%;width:31%;height:65%}
+.brand-panel .hero::after,.brand-panel #mark,.brand-panel #countdown,.brand-panel #message,.brand-panel .order header > span {display:none}
+.brand-panel:not(.idle) #brand,.brand-panel:not(.idle) #media,.brand-panel:not(.idle) .welcome {opacity:0;visibility:hidden}
+.brand-panel #brand {position:absolute;top:var(--inset);left:var(--inset);max-width:calc(52% - 2 * var(--inset));color:#fff;font-size:clamp(16px,2.4vw,38px);font-weight:550;line-height:1.15;letter-spacing:-.035em}
+.brand-panel #media {inset:auto;left:var(--inset);top:50%;transform:translateY(-50%);width:calc(52% - 2 * var(--inset));height:auto;max-height:52%;object-fit:contain!important;background:transparent}
+.brand-panel .hero .welcome {display:block;position:absolute;bottom:var(--inset);left:var(--inset);width:calc(52% - 2 * var(--inset));max-width:none;padding:0}
+body.brand-panel .welcome h1 {margin:0;color:#fff;font:italic 400 clamp(18px,2.65vw,42px)/1.14 Georgia,"Noto Serif",serif;letter-spacing:-.025em}
+body.brand-panel .order {position:absolute;inset:0 0 0 var(--rail);display:flex;padding:clamp(16px,3.5vw,56px);background:#fff;color:#000;--muted:#444;--line:#c5c5c5;--accent-ink:#222}
+body.brand-panel.idle .order {transform:translateX(100%);visibility:hidden}
+.brand-panel .total {border-top:2px solid #000;font-size:clamp(26px,4.6vw,64px);font-weight:600;letter-spacing:-.04em}
+.brand-panel .total strong {padding:0;outline:0;background:transparent;color:inherit;font:inherit}
+.receipt-content {display:contents}
+.brand-panel .receipt-content {position:relative;display:flex;flex-direction:column;flex:1;min-height:0}
+.brand-panel.idle .receipt-content {opacity:0;transform:translateX(20px)}
+.brand-panel .outgoing-receipt {position:absolute;inset:0;display:flex;flex-direction:column;background:#fff;pointer-events:none}
+@media (prefers-reduced-motion:no-preference){
+ .brand-motion #brand,.brand-motion #media,.brand-motion .welcome {transition:opacity 140ms ease-out,visibility 0s 140ms}
+ .brand-motion.idle #brand,.brand-motion.idle #media,.brand-motion.idle .welcome {transition-delay:275ms,275ms}
+ .brand-motion #logo {transition:left var(--motion) var(--ease),width var(--motion) var(--ease),height var(--motion) var(--ease)}
+ .brand-motion .receipt-content {transition:opacity 460ms ease-in-out,transform var(--motion) var(--ease)}
+ .brand-motion .order {transition:transform var(--motion) var(--ease),visibility 0s}
+ .brand-motion.idle .order {transition-delay:0s,var(--motion)}
+}
+@media(max-width:700px){
+ body.brand-panel main {--rail:24%}
+ .brand-panel:not(.idle) #logo {width:calc(var(--rail) - 12px)}
+ body.brand-panel .order {padding:clamp(8px,2.5vw,16px)}
+ .brand-panel .row {grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
+ .brand-panel .total {gap:6px;flex-wrap:wrap;font-size:clamp(24px,7vw,36px)}
+}
+</style></head><body class="idle split"><main><section class="hero" id="hero"><img id="media" alt=""><div class="identity"><img id="logo" alt="Logo" hidden><span class="mark" id="mark"></span><span id="brand">Bine ai venit</span></div><div class="welcome"><h1 id="headline">Comanda ta,<br>pregătită cu grijă.</h1><p id="message"></p></div></section><section class="order"><div class="receipt-content"><header><h2 id="order-title">Comanda ta</h2><span id="count"></span></header><div id="lines" class="lines"></div><footer class="total"><span>Total</span><strong><span id="total">0,00</span><small id="currency">RON</small></strong></footer></div></section></main>
 <script>
 // Public rendering contract only: no credentials, native bridge or price calculation.
 let rowsKey='',playlistKey='',slides=[],slideIndex=0,slideTimer=null,countdownTimer=null,remainingMs=0,deadline=0,durationMs=0,clockEnabled=true,currentPresentation={};
@@ -44,20 +79,70 @@ const hex=value=>typeof value==='string'&&/^#[a-f0-9]{6}$/i.test(value);
 const luminance=color=>{const rgb=color.slice(1).match(/../g).map(v=>parseInt(v,16)/255).map(v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4));return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722};
 const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
 const foreground=background=>contrast('#ffffff',background)>=contrast('#000000',background)?'#ffffff':'#000000';
-byId('logo').addEventListener('error',()=>{byId('logo').hidden=true});
+const media=byId('media'),logoImage=byId('logo');
+let failedMedia='',failedLogo='';
+logoImage.addEventListener('error',()=>{failedLogo=logoImage.getAttribute('src')||'';logoImage.hidden=true});
+logoImage.addEventListener('load',()=>{if(logoImage.getAttribute('src')){failedLogo='';logoImage.hidden=false}});
+media.addEventListener('load',()=>{if(media.getAttribute('src')){failedMedia='';byId('hero').classList.add('has-media');countdown.hidden=false}});
+window.addEventListener('online',()=>{
+ if(failedMedia&&media.getAttribute('src')===failedMedia)media.src=failedMedia;
+ if(failedLogo&&logoImage.getAttribute('src')===failedLogo)logoImage.src=failedLogo;
+});
+function updateWelcome(){
+ const p=currentPresentation;
+ if(document.body.classList.contains('brand-panel')){
+  byId('headline').textContent=p.message;
+  byId('message').textContent='';
+  return;
+ }
+ const caption=slides[slideIndex]?.caption;
+ byId('headline').textContent=caption||p.message||'Comanda ta, pregătită cu grijă.';
+ byId('message').textContent=caption?(p.message||''):'';
+}
 function showSlide(){
  stopSlideClock();const slide=slides[slideIndex];const src=slide&&slide.kind==='image'?safeUrl(slide.src):'';
- byId('hero').classList.toggle('has-media',!!src);
- if(src){if(byId('media').getAttribute('src')!==src)byId('media').src=src;byId('media').style.objectFit=slide.fit==='contain'?'contain':'cover';byId('media').alt=slide.caption||'';}else byId('media').removeAttribute('src');
- byId('headline').textContent=slide?.caption||currentPresentation.message||'Comanda ta, pregătită cu grijă.';
- byId('message').textContent=slide?.caption?(currentPresentation.message||''):'';
- durationMs=remainingMs=src?Math.max(5,Math.min(120,slide.durationSeconds||10))*1000:0;countdown.hidden=!src;
+ const visible=!!src&&src!==failedMedia;
+ byId('hero').classList.toggle('has-media',visible);
+ if(src){if(media.getAttribute('src')!==src||src===failedMedia)media.src=src;byId('media').style.objectFit=slide.fit==='contain'?'contain':'cover';byId('media').alt=slide.caption||'';}else byId('media').removeAttribute('src');
+ updateWelcome();
+ durationMs=remainingMs=src?Math.max(5,Math.min(120,slide.durationSeconds||10))*1000:0;countdown.hidden=!visible;
  countdown.style.setProperty('--duration',durationMs+'ms');const ring=countdown.querySelector('.remaining');ring.style.animation='none';void ring.getBoundingClientRect();ring.style.animation='';startSlideClock();
 }
-byId('media').addEventListener('error',()=>{byId('hero').classList.remove('has-media');countdown.hidden=true});
+media.addEventListener('error',()=>{failedMedia=media.getAttribute('src')||'';byId('hero').classList.remove('has-media');countdown.hidden=true});
+const order=document.querySelector('.order'),receiptContent=order.querySelector('.receipt-content');
+let outgoing=null,outgoingTimeout;
+function clearOutgoing(){
+ clearTimeout(outgoingTimeout);
+ outgoing?.remove();
+ outgoing=null;
+}
+function preserveOutgoing(){
+ const visual=document.createElement('div');
+ visual.className='outgoing-receipt';visual.setAttribute('aria-hidden','true');visual.inert=true;
+ for(const child of receiptContent.children)visual.append(child.cloneNode(true));
+ for(const node of visual.querySelectorAll('[id]'))node.removeAttribute('id');
+ receiptContent.append(visual);
+ visual.querySelector('.lines').scrollTop=byId('lines').scrollTop;
+ outgoing=visual;
+ // A backgrounded WebView may skip transitionend.
+ outgoingTimeout=setTimeout(clearOutgoing,600);
+}
+order.addEventListener('transitionend',event=>{
+ if(event.target===order&&event.propertyName==='transform')clearOutgoing();
+});
 function render(snapshot){
  const value=snapshot||{},p=value.presentation||{},lines=Array.isArray(value.lines)?value.lines:[],nextIdle=!lines.length;
+ const branded=p.layout==='split'&&typeof p.brandPanel?.cartMessage==='string';
+ const wasBranded=document.body.classList.contains('brand-panel'),wasIdle=document.body.classList.contains('idle');
+ const move=branded&&wasBranded;
+ if(!branded||!nextIdle)clearOutgoing();
+ if(move&&nextIdle&&!wasIdle&&window.matchMedia('(prefers-reduced-motion:no-preference)').matches)preserveOutgoing();
  currentPresentation=p;document.body.className=(nextIdle?'idle ':'')+(p.theme==='light'?'light ':'')+(['split','receipt','banner'].includes(p.layout)?p.layout:'split');
+ document.body.classList.toggle('brand-panel',branded);
+ document.body.classList.toggle('brand-motion',move);
+ order.inert=branded&&nextIdle;
+ if(branded&&nextIdle)order.setAttribute('aria-hidden','true');else order.removeAttribute('aria-hidden');
+ byId('order-title').textContent=branded?p.brandPanel.cartMessage:'Comanda ta';
  const style=document.body.style,background=hex(p.backgroundColor)?p.backgroundColor:null,base=background||(p.theme==='light'?'#f5f5ef':'#111713'),accent=hex(p.accent)?p.accent:'#c3ed92';
  for(const name of ['--bg','--panel','--ink','--muted','--line'])style.removeProperty(name);
  if(background){const ink=foreground(background);style.setProperty('--bg',background);style.setProperty('--panel',background);style.setProperty('--ink',ink);style.setProperty('--muted',ink);style.setProperty('--line',ink+'40')}
@@ -66,10 +151,10 @@ function render(snapshot){
  byId('mark').hidden=false;
  if(!logo){node.hidden=true;node.removeAttribute('src')}else if(node.getAttribute('src')!==logo){node.hidden=false;node.src=logo}
  const nextSlides=Array.isArray(p.playlist)?p.playlist.filter(s=>s.kind==='image'&&safeUrl(s.src)).slice(0,10):[];
- const nextClockEnabled=nextIdle||p.layout!=='receipt';
+ const nextClockEnabled=nextIdle||(!branded&&p.layout!=='receipt');
  const key=JSON.stringify(nextSlides);if(key!==playlistKey){playlistKey=key;slides=nextSlides;slideIndex=0;clockEnabled=nextClockEnabled;showSlide()}else if(clockEnabled!==nextClockEnabled){stopSlideClock();clockEnabled=nextClockEnabled;startSlideClock()}
  updateCountdown();
- byId('headline').textContent=slides[slideIndex]?.caption||p.message||'Comanda ta, pregătită cu grijă.';byId('message').textContent=slides[slideIndex]?.caption?(p.message||''):'';
+ updateWelcome();
  const number=new Intl.NumberFormat('ro-RO',{minimumFractionDigits:2,maximumFractionDigits:2}),qty=new Intl.NumberFormat('ro-RO',{maximumFractionDigits:6});
  byId('total').textContent=number.format((value.totalMinor||0)/100);byId('currency').textContent=value.currency||'RON';byId('count').textContent=lines.length?lines.length+' '+(lines.length===1?'produs':'produse'):'';
  const nextRows=JSON.stringify(lines);if(nextRows===rowsKey)return;rowsKey=nextRows;const container=byId('lines');container.replaceChildren();

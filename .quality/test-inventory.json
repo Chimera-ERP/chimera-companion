@@ -137,13 +137,14 @@
       "line": 1,
       "discovery": "native-file",
       "runner": "flutter",
-      "level": "hardware-adapter",
-      "behavior": null,
+      "level": "integration",
+      "behavior": "FP21 recovery requires a confirmed close, matching device, receipt counters and closed Z. Older marked receipts still require journal evidence. Interrupted Viva payments use the original session.",
       "ruleIds": [],
       "scenarioIds": [],
-      "command": "flutter test test/checkout_reconciliation_test.dart",
-      "metadataStatus": "needs-classification",
+      "command": "flutter test --no-pub test/checkout_reconciliation_test.dart",
+      "metadataStatus": "documented",
       "limitations": [
+        "Simulated register, journal stream and terminal responses. Physical interruption recovery requires separate verification.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },
@@ -500,6 +501,25 @@
       ]
     },
     {
+      "id": "chimera-companion:2dc9dd36b287c50dfe61",
+      "repository": "chimera-companion",
+      "source": "test/erp_fiscal_settings_test.dart",
+      "title": "erp_fiscal_settings_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "The management poll verifies ERP-signed settings grants, active equipment assignments and register guards, retries only signed acknowledgements, and prevents duplicate writes after restart. Legacy ERP service tickets allow only parameterless status and firmware-version frames.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test --no-pub test/erp_fiscal_settings_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Synthetic ERP and Companion keys, transport and register. Physical acceptance and production enrollment require separate trials.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
       "id": "chimera-companion:753d68ad1811a9e352a8",
       "repository": "chimera-companion",
       "source": "test/external_payment_test.dart",
@@ -590,6 +610,25 @@
       "metadataStatus": "documented",
       "limitations": [
         "Uses a simulated USB peer. Android bonding and actual radio visibility require the physical acceptance check.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:d968a504a27f30621f2a",
+      "repository": "chimera-companion",
+      "source": "test/fp21_checkout_link_test.dart",
+      "title": "fp21_checkout_link_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Cash, external card checkout and the periodic Z reminder share one healthy FP21 Bluetooth connection. Signed manual discounts print once per line and reconcile to the tender. Live day, operator and tax checks remain effective. Printed reports keep exclusive access. New receipts omit internal text and interrupted sales recover by reading only, including after a restart.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test --no-pub test/fp21_checkout_link_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Simulated Android serial channel and FP21. Physical print latency and radio stability require a hardware check.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },
@@ -731,13 +770,14 @@
       "line": 1,
       "discovery": "native-file",
       "runner": "flutter",
-      "level": "hardware-adapter",
-      "behavior": null,
+      "level": "integration",
+      "behavior": "Local hardware commands remain serialized and can finish during ERP publication. Configuration, drawer locks, operator actions and command recovery retain their guards.",
       "ruleIds": [],
       "scenarioIds": [],
-      "command": "flutter test test/local_bridge_test.dart",
-      "metadataStatus": "needs-classification",
+      "command": "flutter test --no-pub test/local_bridge_test.dart",
+      "metadataStatus": "documented",
       "limitations": [
+        "Uses local fixtures for hardware and ERP traffic.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },
@@ -1072,6 +1112,44 @@
       ]
     },
     {
+      "id": "chimera-companion:23154ff93f291b5d2239",
+      "repository": "chimera-companion",
+      "source": "test/s4_publication_test.dart",
+      "title": "s4_publication_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Check commissioned display identity and authenticated PIN, transfer a fixed project and distinguish partial acknowledgements.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test test/s4_publication_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Synthetic loopback display and protocol responses.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:5eb1aa8cf9646bac0af4",
+      "repository": "chimera-companion",
+      "source": "test/s4_receiver_test.dart",
+      "title": "s4_receiver_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Forward scoped S4 reports over HTTPS, reject other sources and redirects, and reconfigure or stop the LAN listener.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test test/s4_receiver_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Loopback HTTP and TLS with synthetic reports.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
       "id": "chimera-companion:93bb90c343953776a9b8",
       "repository": "chimera-companion",
       "source": "test/sale_admission_test.dart",
@@ -1201,6 +1279,63 @@
       ]
     },
     {
+      "id": "chimera-companion:f529e5e978d6dfdee9c3",
+      "repository": "chimera-companion",
+      "source": "test/signage_bridge_test.dart",
+      "title": "signage_bridge_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Process authenticated ERP bindings and publication receipts, including crash recovery and duplicate dispatch protection.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test test/signage_bridge_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Real app-private file handling with simulated ERP and physical transport.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:8294e07ed0956b42ca6a",
+      "repository": "chimera-companion",
+      "source": "test/signage_mode_ui_test.dart",
+      "title": "signage_mode_ui_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Choose digital signage from Companion setup, see the active mode and return to the saved equipment profile.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test test/signage_mode_ui_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Flutter widget interaction. Installation on the enrolled tablet is recorded separately.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:154b57131bcf242c92ae",
+      "repository": "chimera-companion",
+      "source": "test/signage_only_runtime_test.dart",
+      "title": "signage_only_runtime_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Run the enrolled signage service while a fiscal listener owns port 8765 and preserve normal service behavior on a mode change.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test test/signage_only_runtime_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Loopback port occupancy and simulated Android and ERP responses.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
       "id": "chimera-companion:e1a910787db658ac30ff",
       "repository": "chimera-companion",
       "source": "test/signed_http_authorization_test.dart",
@@ -1209,7 +1344,7 @@
       "discovery": "native-file",
       "runner": "flutter",
       "level": "integration",
-      "behavior": "Exercises receipt and terminal authorization on the signed local HTTP API, including external-card confirmation and original command recovery.",
+      "behavior": "Exercises receipt and terminal authorization on the signed local HTTP API, including external-card confirmation and original command recovery. Signed settings require scoped, current operator grants and equipment assignment. The tests cover conflicts, count and sale gates, private journal contents and restart after an uncertain write.",
       "ruleIds": [],
       "scenarioIds": [],
       "command": "flutter test --no-pub test/signed_http_authorization_test.dart",
@@ -1289,6 +1424,63 @@
       "command": "flutter test test/tremol_password_test.dart",
       "metadataStatus": "needs-classification",
       "limitations": [
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:1d05a257fdb0fe734f94",
+      "repository": "chimera-companion",
+      "source": "test/tremol_register_settings_test.dart",
+      "title": "tremol_register_settings_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "hardware-adapter",
+      "behavior": "Register configuration commands enforce model-specific ranges, field order, encoding, readback and write prerequisites.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test --no-pub test/tremol_register_settings_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Encoded command and synthetic register response fixtures.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:9c0f93c05acfc3b60101",
+      "repository": "chimera-companion",
+      "source": "test/tremol_reports_test.dart",
+      "title": "tremol_reports_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Romanian Tremol balances and period reports validate dates, distinct read and paper destinations, acknowledgement integrity and device capability compatibility",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test --no-pub test/tremol_reports_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Synthetic protocol peer; the installed Romanian FP21 requires a read-only acceptance trial.",
+        "Native file inventory; individual outcomes require Flutter reporter evidence."
+      ]
+    },
+    {
+      "id": "chimera-companion:6b0236cfebf47a820871",
+      "repository": "chimera-companion",
+      "source": "test/tremol_settings_test.dart",
+      "title": "tremol_settings_test.dart",
+      "line": 1,
+      "discovery": "native-file",
+      "runner": "flutter",
+      "level": "integration",
+      "behavior": "Model-specific Tremol settings validate field and selector limits, preserve the FP21 footer width and leading spaces, enforce register prerequisites, protect stored credentials and distinguish lost acknowledgements from explicit rejections.",
+      "ruleIds": [],
+      "scenarioIds": [],
+      "command": "flutter test --no-pub test/tremol_settings_test.dart",
+      "metadataStatus": "documented",
+      "limitations": [
+        "Simulated Romanian register and byte stream. Device firmware, print appearance and physical network changes require separate trials.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },
