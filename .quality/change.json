@@ -1,0 +1,16 @@
+{
+  "behavior": "Permit an ERP-authorized loyalty component after card and cash on fiscal Tremol receipts with a configured loyalty tender. Advertise the new combination separately.",
+  "canonicalDocuments": [
+    "docs/api.md"
+  ],
+  "verification": {
+    "tests": [
+      "test/adapters_test.dart",
+      "test/sale_admission_test.dart",
+      "test/fiscal_device_test.dart"
+    ],
+    "limits": [
+      "Simulated adapter and sale admission only. No live register, terminal, printed document or payment."
+    ]
+  }
+}

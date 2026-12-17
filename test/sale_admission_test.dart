@@ -71,13 +71,25 @@ void main() {
       ],
     };
     expect(receiptCardAmount(saleFacts(mixed)), 321);
+    final withPoints = {
+      ...mixed,
+      'payments': [
+        {'method': 'card', 'amountMinor': 300},
+        {'method': 'cash', 'amountMinor': 179},
+        {'method': 'loyalty', 'amountMinor': 21},
+      ],
+    };
+    expect(receiptCardAmount(saleFacts(withPoints)), 300);
+    expect(saleFactsHash(withPoints), isNot(saleFactsHash(mixed)));
     for (final bad in [
+      {...withPoints, 'documentMode': 'nonfiscal'},
       {...mixed, 'paymentMethod': 'cash'},
       {...mixed, 'documentMode': 'nonfiscal'},
       {...mixed, 'totalMinor': 499},
       {...mixed, 'payments': [{'method':'card','amountMinor':500},{'method':'cash','amountMinor':0}]},
       {...mixed, 'payments': [{'method':'cash','amountMinor':179},{'method':'card','amountMinor':321}]},
-      {...mixed, 'payments': [{'method':'card','amountMinor':300},{'method':'cash','amountMinor':179},{'method':'loyalty','amountMinor':21}]},
+      {...mixed, 'payments': [{'method':'card','amountMinor':300},{'method':'loyalty','amountMinor':21},{'method':'cash','amountMinor':179}]},
+      {...mixed, 'payments': [{'method':'card','amountMinor':300},{'method':'cash','amountMinor':179},{'method':'cash','amountMinor':21}]},
     ]) {
       expect(() => saleFacts(bad), throwsFormatException);
     }

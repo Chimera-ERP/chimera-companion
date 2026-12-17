@@ -464,6 +464,14 @@
       "limitations": [
         "Loopback port occupancy and simulated Android and ERP responses."
       ]
+    },
+    "test/sale_admission_test.dart": {
+      "level": "unit",
+      "behavior": "Verify signed receipt facts, mixed cash, card and authorized loyalty ordering, rejected duplicates and receipt evidence.",
+      "command": "flutter test --no-pub test/sale_admission_test.dart",
+      "limitations": [
+        "Synthetic signed facts and payment data. No terminal or register."
+      ]
     }
   },
   "impact": [

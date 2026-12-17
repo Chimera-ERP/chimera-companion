@@ -1157,13 +1157,14 @@
       "line": 1,
       "discovery": "native-file",
       "runner": "flutter",
-      "level": "hardware-adapter",
-      "behavior": null,
+      "level": "unit",
+      "behavior": "Verify signed receipt facts, mixed cash, card and authorized loyalty ordering, rejected duplicates and receipt evidence.",
       "ruleIds": [],
       "scenarioIds": [],
-      "command": "flutter test test/sale_admission_test.dart",
-      "metadataStatus": "needs-classification",
+      "command": "flutter test --no-pub test/sale_admission_test.dart",
+      "metadataStatus": "documented",
       "limitations": [
+        "Synthetic signed facts and payment data. No terminal or register.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },

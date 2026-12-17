@@ -80,6 +80,7 @@ class TremolPeer implements ByteSession {
 
 FiscalConnection connection({
   String tcpPassword = '',
+  String? loyaltyCode,
   FiscalModel model = FiscalModel.tremolM20,
 }) => FiscalConnection(
   id: 'ecr',
@@ -89,6 +90,7 @@ FiscalConnection connection({
   operatorPassword: '1234',
   cashPaymentCode: '0',
   cardPaymentCode: '1',
+  loyaltyPaymentCode: loyaltyCode,
   tcpPassword: tcpPassword,
 );
 FiscalReceipt receipt({String name = 'Cafea',String? cui}) => FiscalReceipt(
@@ -206,6 +208,32 @@ void main() {
     expect(peer.commands.where((command) => command == 0x38).length, 1);
     expect(peer.commands.where((command) => command == 0x2a), hasLength(1));
     expect(peer.commands.last, 0x2a);
+  });
+  test('FP21 validates all three configured tenders before one close and drawer pulse', () async {
+    final peer = TremolPeer();
+    final register = connection(model: FiscalModel.tremolFp21, loyaltyCode: '2');
+    final mixed = FiscalReceipt(
+      commandId: 'mixed-loyalty', currency: 'RON', paymentMethod: FiscalPaymentMethod.card,
+      confirmedPaymentReference: 'test-payment', totalMinor: 2000, lines: receipt().lines,
+      payments: [
+        ReceiptPayment(method: FiscalPaymentMethod.card, amountMinor: 1045),
+        ReceiptPayment(method: FiscalPaymentMethod.cash, amountMinor: 755),
+        ReceiptPayment(method: FiscalPaymentMethod.loyalty, amountMinor: 200),
+      ],
+    );
+    final unconfigured = FiscalDevice(connection(model: FiscalModel.tremolFp21));
+    expect(unconfigured.capabilities, isNot(contains('cashCardLoyalty')));
+    expect(() => unconfigured.validateReceipt(mixed), throwsArgumentError);
+    final device = FiscalDevice(register);
+    expect(device.capabilities, contains('cashCardLoyalty'));
+    device.validateReceipt(mixed);
+    final adapter = TremolAdapter(register, sessions: (_) async => peer);
+    expect((await adapter.printReceipt(mixed)).outcome, CommandOutcome.succeeded);
+    expect(peer.requests.where((r) => r.length > 3 && r[3] == 0x35)
+      .map((r) => ascii.decode(r.sublist(4, r.length - 3))).toList(),
+      ['1;0;10.45;1', '0;0;7.55;1', '2;0;2.00;1']);
+    expect(peer.commands.where((command) => command == 0x38), hasLength(1));
+    expect(peer.commands.where((command) => command == 0x2a), hasLength(1));
   });
   TremolAdapter fp21(TremolPeer peer) => TremolAdapter(
     connection(model: FiscalModel.tremolFp21), sessions: (_) async => peer,

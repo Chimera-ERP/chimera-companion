@@ -92,6 +92,7 @@ class FiscalDevice {
     if(_tremol||(_detectedProfile??profile)==DatecsProfile.asciiMx) 'nonFiscalSale',
     if(connection.loyaltyPaymentCode!=null&&(_tremol||(_detectedProfile??profile)==DatecsProfile.asciiMx)) 'loyaltyPayment',
     if (_tremol) 'cashCard',
+    if (_tremol && connection.loyaltyPaymentCode != null) 'cashCardLoyalty',
     if(_tremol) ...['buyerTaxId','cashDeposit','cashWithdraw'],
     if(connection.model == FiscalModel.tremolFp21) 'receiptClaimQr',
     if (_tremol) 'operatorLogin',
@@ -282,8 +283,9 @@ class FiscalDevice {
     final methods = draft.payments.map((tender) => tender.method).toSet();
     if (methods.contains(FiscalPaymentMethod.card) &&
         methods.contains(FiscalPaymentMethod.cash) &&
-        (!_tremol || methods.length != 2 || draft.documentMode != 'fiscal' ||
+        (!_tremol || draft.documentMode != 'fiscal' ||
           draft.paymentMethod != FiscalPaymentMethod.card ||
+          draft.payments[1].method != FiscalPaymentMethod.cash ||
           draft.payments.first.method != FiscalPaymentMethod.card)) {
       throw ArgumentError('Plata numerar și card nu este disponibilă pentru acest bon.');
     }

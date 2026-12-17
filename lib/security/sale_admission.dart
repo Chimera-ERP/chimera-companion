@@ -41,10 +41,9 @@ Map<String, dynamic> saleFacts(Map<String, dynamic> payload) {
     if(payments is! List||payments.isEmpty||payments.length>3||payments.any((p)=>p is! Map||!['cash','card','loyalty'].contains(p['method'])||p['amountMinor'] is! int||p['amountMinor']<=0)||payments.fold<int>(0,(sum,p)=>sum+(p['amountMinor'] as int))!=total||payments.map((p)=>p['method']).toSet().length!=payments.length||!['fiscal','nonfiscal'].contains(payload['documentMode']))throw const FormatException('Invalid versioned settlement');
     final methods=payments.map((p)=>p['method']).toSet();
     final mixed = methods.contains('cash') && methods.contains('card');
-    // Keep card as the primary, authorized tender. The signed receipt covers
-    // both amounts, but a payment terminal can collect only the card share.
-    if (mixed && (methods.length != 2 || payload['documentMode'] != 'fiscal' ||
-        payments.first['method'] != 'card')) {
+    // The full receipt is signed. Only the first (card) share goes to the terminal.
+    if (mixed && (payload['documentMode'] != 'fiscal' ||
+        payments.first['method'] != 'card' || payments[1]['method'] != 'cash')) {
       throw const FormatException('Invalid cash and card settlement');
     }
     if (payload['paymentMethod'] != (methods.contains('card') ? 'card' : methods.contains('cash') ? 'cash' : 'loyalty')) {
