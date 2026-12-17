@@ -1,16 +1,17 @@
 {
-  "behavior": "Permit an ERP-authorized loyalty component after card and cash on fiscal Tremol receipts with a configured loyalty tender. Advertise the new combination separately.",
+  "behavior": "Allow payment start after a completed but unknown receipt for a different sale. Preserve same-sale bindings, live preflight, drawer, in-flight, cash movement and counting guards.",
   "canonicalDocuments": [
     "docs/api.md"
   ],
   "verification": {
     "tests": [
-      "test/adapters_test.dart",
-      "test/sale_admission_test.dart",
-      "test/fiscal_device_test.dart"
+      "test/journal_test.dart",
+      "test/two_companion_checkout_test.dart",
+      "test/local_bridge_test.dart",
+      "test/signed_http_authorization_test.dart"
     ],
     "limits": [
-      "Simulated adapter and sale admission only. No live register, terminal, printed document or payment."
+      "Simulated hardware and signed local HTTPS exchanges. Physical hardware smoke tests require explicit authorization."
     ]
   }
 }

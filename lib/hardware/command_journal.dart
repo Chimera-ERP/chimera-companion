@@ -154,11 +154,21 @@ class CommandJournal {
     return records.reversed.where((row) => row['deviceId'] == deviceId).take(3).toList();
   }
 
-  Future<bool> hasUnresolvedDrawerEffects(String deviceId) async {
+  /// Only a new payment for a distinct, preflighted sale can proceed past a
+  /// finished but inconclusive receipt. In-flight records still block it.
+  Future<bool> hasUnresolvedDrawerEffects(
+    String deviceId, {
+    String? startingPaymentFor,
+  }) async {
     return (await _latestStrict()).values.any((entry) =>
       entry['deviceId'] == deviceId &&
       ['fiscalReceipt','cashDeposit','cashWithdraw'].contains(entry['operation']) &&
-      !['succeeded','rejected'].contains(entry['outcome']));
+      !['succeeded','rejected'].contains(entry['outcome']) &&
+      !(startingPaymentFor != null &&
+          startingPaymentFor.isNotEmpty &&
+          entry['id'] != startingPaymentFor &&
+          entry['operation'] == 'fiscalReceipt' &&
+          entry['outcome'] == 'unknown'));
   }
 
   /// A sale admission is settled only by its confirmed fiscal result, not by

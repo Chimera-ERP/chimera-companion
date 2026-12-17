@@ -532,6 +532,12 @@ and does not justify issuing a replacement ID.
 `operatorId`; another actor cannot release a counting reservation. Counting does
 not start while the ECR journal contains unresolved cash/fiscal effects.
 
+For `salePaymentStart` only, a completed dispatch with an unknown fiscal result
+for a different sale ID does not block the next validated sale. An in-flight
+command, unresolved drawer movement, drawer count, or unready register still
+blocks a new payment. Recovery of the old receipt remains bound to its original
+ID and payload. Hiding an order on POS sends no command to Companion.
+
 This is not a complete cross-Companion sale-admission barrier: an admitted sale
 whose terminal payment has not reached the ECR journal still needs the separate
 admission lifecycle/counting race protection tracked in the POS checklist.

@@ -76,6 +76,26 @@ void main() {
     expect(await CommandJournal(file).hasUnresolvedDrawerEffects('ecr'),isTrue);
     expect(await journal.hasUnresolvedDrawerEffects('other-ecr'),isFalse);
   });
+  test('only an independent payment can pass a finished unknown receipt', () async {
+    final journal = CommandJournal(file);
+    Future<bool> blocked(String sale) =>
+        journal.hasUnresolvedDrawerEffects('ecr', startingPaymentFor: sale);
+    for (final operation in ['fiscalReceipt', 'cashWithdraw']) {
+      await journal.execute(
+        id: operation,
+        deviceId: 'ecr',
+        operation: operation,
+        payload: {},
+        dispatch: () async {
+          expect(await blocked('next'), isTrue);
+          return const HardwareResult(CommandOutcome.unknown, message: 'Lost');
+        },
+      );
+      expect(await blocked('next'), operation != 'fiscalReceipt');
+      expect(await blocked(operation), isTrue);
+      expect(await journal.hasUnresolvedDrawerEffects('ecr'), isTrue);
+    }
+  });
   test('confirmed and rejected drawer operations do not block counting; corrupt history does',() async {
     final journal=CommandJournal(file);
     for(final outcome in [CommandOutcome.succeeded,CommandOutcome.rejected]) {

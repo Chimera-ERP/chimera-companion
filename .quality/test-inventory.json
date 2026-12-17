@@ -753,12 +753,13 @@
       "discovery": "native-file",
       "runner": "flutter",
       "level": "hardware-adapter",
-      "behavior": null,
+      "behavior": "Preserve command identity and the full drawer history. Only a separate payment may pass an older unknown receipt after dispatch has ended.",
       "ruleIds": [],
       "scenarioIds": [],
-      "command": "flutter test test/journal_test.dart",
-      "metadataStatus": "needs-classification",
+      "command": "flutter test --no-pub test/journal_test.dart",
+      "metadataStatus": "documented",
       "limitations": [
+        "Temporary journal and simulated hardware commands.",
         "Native file inventory; individual outcomes require Flutter reporter evidence."
       ]
     },

@@ -1,7 +1,7 @@
 name: chimera_companion
 description: "Local hardware companion for Chimera ERP and POS."
 publish_to: 'none'
-version: 0.1.68+73
+version: 0.1.69+74
 
 environment:
   sdk: ^3.12.2

@@ -489,6 +489,17 @@ void main() {
             expect(ecr.prints, 0);
             wire.vatResponse = originalVat;
           }
+          final history = CommandJournal(fiscal.journal);
+          await history.execute(
+            id: 'older-receipt',
+            deviceId: ecr.id,
+            operation: 'fiscalReceipt',
+            payload: {},
+            dispatch: () async => const HardwareResult(
+              CommandOutcome.unknown,
+              message: 'Lost response',
+            ),
+          );
           final started = await fiscal.command('salePaymentStart', paymentId, {
             'saleId': 'sale',
             'amountMinor': 500,
@@ -497,6 +508,8 @@ void main() {
             'receiptJson': jsonEncode(facts),
           });
           expect(started.$1, 200);
+          expect(await history.hasUnresolvedDrawerEffects(ecr.id), isTrue);
+          expect(ecr.prints, 0);
           paymentPayload['paymentAuthorization'] = started.$2;
           if (transport != 'lan') {
             final old = jsonDecode(started.$2['resultJson']);

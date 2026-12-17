@@ -1914,7 +1914,10 @@ class LocalBridge extends ChangeNotifier {
           };
         }
         if (admission['phase'] != 'payment_started' &&
-            await journal.hasUnresolvedDrawerEffects(device.id)) {
+            await journal.hasUnresolvedDrawerEffects(
+              device.id,
+              startingPaymentFor: payload['saleId'] as String,
+            )) {
           return {
             'outcome': 'rejected',
             'message':

@@ -116,6 +116,13 @@
     "test/widget_test.dart"
   ],
   "coverage": {
+    "test/journal_test.dart": {
+      "level": "hardware-adapter",
+      "runner": "flutter",
+      "behavior": "Preserve command identity and the full drawer history. Only a separate payment may pass an older unknown receipt after dispatch has ended.",
+      "command": "flutter test --no-pub test/journal_test.dart",
+      "limitations": ["Temporary journal and simulated hardware commands."]
+    },
     "test/checkout_reconciliation_test.dart": {
       "level": "integration",
       "runner": "flutter",
